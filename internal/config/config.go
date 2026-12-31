@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	DataDir      string
+	HTTPTimeout  time.Duration
 	ListenAddr   string
 	AdminToken   string
 	MinDaily     int64
@@ -103,6 +104,7 @@ func Load() Config {
 	loadDotEnv(".env")
 	c := Config{
 		DataDir:      env("HUNTER_DATA_DIR", "./data"),
+		HTTPTimeout:  envDuration("HUNTER_HTTP_TIMEOUT", 30*time.Second),
 		ListenAddr:   env("HUNTER_LISTEN", "127.0.0.1:8788"),
 		AdminToken:   env("HUNTER_ADMIN_TOKEN", ""),
 		MinDaily:     envInt64("HUNTER_MIN_DAILY_TOKENS", 500_000_000),
@@ -158,7 +160,7 @@ func Load() Config {
 		RSSFeeds:        envList("RSS_FEEDS", ""),
 		RSSInterval:     envDuration("RSS_INTERVAL", 5*time.Minute),
 		RedditSubs:      envList("REDDIT_SUBS", "DeepSeek,openclaw,better_claw,scrimba"),
-		RedditURLFormat: env("REDDIT_URL_FORMAT", "https://www.reddit.com/r/%s/new.json?limit=15"),
+		RedditURLFormat: env("REDDIT_URL_FORMAT", "https://api.pullpush.io/reddit/search/submission/?subreddit=%s&size=15"),
 		RedditInterval:  envDuration("REDDIT_INTERVAL", 15*time.Minute),
 
 		URLScanQueries: envList("URLSCAN_QUERIES",

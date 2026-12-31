@@ -28,12 +28,14 @@ The dashboard opens at `http://127.0.0.1:8788/` by default.
 For Telegram pushes fill in `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`.
 Nothing else to install; the HTTP layer uses the system `curl` binary (to get past
 Linux.do's 403 for Go/Node clients) and falls back to `net/http` when curl is missing.
-When a GET returns 403/503 or a Cloudflare challenge, it connects to the real
-VoidChrome/Chrome at `HUNTER_CDP_URL` (default `http://127.0.0.1:9222`): it uses only
-a target tab it opens itself, injects no page JS, waits for the native
-`TamOtonomCaptchaSolver`, and closes that tab. FlareSolverr is not used. The
-dashboard's "Delivered API Keys" panel and `GET /api/keys` return working keys with
-ready-to-use details.
+When a GET returns 403/503 or a 200 Cloudflare interstitial HTML
+(`cf_chl_opt` / `challenge-platform`), it connects to the real VoidChrome/Chrome at
+`HUNTER_CDP_URL` (default `http://127.0.0.1:9222`): it uses only a target tab it
+opens itself, injects no page JS, finds the provider widget via frame tree and DOM
+iframe geometry (including OOPIF Turnstile), repeats a real mouse click every 700ms,
+clears the challenge together with the native `TamOtonomCaptchaSolver`, and closes
+that tab. FlareSolverr is not used. The dashboard's "Delivered API Keys" panel and
+`GET /api/keys` return working keys with ready-to-use details.
 
 The system requires `curl`. The Docker image ships it:
 
@@ -70,7 +72,7 @@ data/
 | Catalogs | OpenRouter, Vercel AI Gateway, Kilo, OpenCode Zen, LLM7, bypassed.sh | 15m |
 | LiteLLM | `model_prices_and_context_window.json` zero-cost chat models | 1h |
 | GitHub | repo search + commit/PR/release events in watched repos | 30m |
-| Reddit | JSON (403 on datacenter IPs; use `REDDIT_URL_FORMAT` proxy/mirror) | 15m |
+| Reddit | PullPush public archive (`api.pullpush.io`, last 365 days, overridable via `REDDIT_URL_FORMAT`); Reddit's own JSON endpoint returns 403 | 15m |
 | RSS | custom feeds via `RSS_FEEDS` | 5m |
 | URLScan | `urlscan.io` search (optional key) | 30m |
 | Shodan/Censys/FOFA | host search when keys are present | 30m |
@@ -112,9 +114,10 @@ listing offers; it delivers a real key:
    solves `sha256(challenge + ":" + nonce)` for at least `difficulty` leading zero
    bits in Go, and obtains the key with `POST /api/keys`. The key is written to disk
    first (`keys/vllm-sr-*.txt`) and then verified live with
-   `POST /v1/chat/completions` (`model=vllm-sr/auto`). If an active verified key
-   already exists no new key is created (IP quota is not burned); keys are re-checked
-   once a day.
+   `POST /v1/chat/completions`; `vllm-sr/mobius-1-flash`, `vllm-sr/auto`, and
+   `vllm-sr/mobius-1` are tried in order, the first HTTP 200 model is stored and
+   delivered. If an active verified key already exists no new key is created
+   (IP quota is not burned); keys are re-checked once a day.
 2. **Keys posted in signals**: candidate values in the item's `keys` plus its
    `base_url` are checked with `GET /models` + a live `chat/completions` call; only a
    key returning HTTP 200 with a chat completion is delivered, failed ones are marked
@@ -166,7 +169,7 @@ Every setting comes from environment variables or `.env`; the full list is in
 - `HUNTER_DATA_DIR` (default `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
-- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
 - `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (recommended for rate limits), `BYPASSED_API_KEY`

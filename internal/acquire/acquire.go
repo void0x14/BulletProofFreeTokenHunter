@@ -246,13 +246,13 @@ func (a *Acquirer) createSystemDuoKey(ctx context.Context, base string) (*model.
 			Label:            "System Duo (vLLM Semantic Router)",
 			BaseURL:          base + "/v1",
 			Key:              out.APIKey,
-			Model:            "vllm-sr/auto",
-			Models:           []string{"vllm-sr/auto"},
+			Model:            "vllm-sr/mobius-1-flash",
+			Models:           systemDuoModels(),
 			EnvKey:           "VLLM_SR_API_KEY",
 			AnthropicBaseURL: base,
 			Limits:           limits,
 			ObtainedAt:       time.Now().UTC(),
-			UsageNote:        "No account needed. OpenAI: base_url=" + base + "/v1 model=vllm-sr/auto Bearer key. Claude Code: ANTHROPIC_BASE_URL=" + base + " ANTHROPIC_AUTH_TOKEN=<key> ANTHROPIC_MODEL=vllm-sr/auto.",
+			UsageNote:        systemDuoUsageNote(base, "vllm-sr/mobius-1-flash"),
 		}, nil
 	}
 	return nil, lastErr
@@ -297,73 +297,131 @@ func leadingZeroBits(b [32]byte) int {
 
 // verifyKey calls the OpenAI-compatible chat completions endpoint with a
 // minimal prompt and turns the key active only on a real HTTP 200 completion.
+// For System Duo it tries each candidate model and stores the one that works,
+// so a transient capacity 429 on one model does not hide a usable key.
 func (a *Acquirer) verifyKey(ctx context.Context, k *model.Key) bool {
 	if strings.TrimSpace(k.BaseURL) == "" || strings.TrimSpace(k.Key) == "" {
 		k.Status = "invalid"
 		k.LastError = "missing base_url or key"
 		return false
 	}
-	modelName := k.Model
-	if modelName == "" {
-		modelName = "vllm-sr/auto"
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"model":      modelName,
-		"messages":   []map[string]string{{"role": "user", "content": "Reply with exactly: OK"}},
-		"max_tokens": 8,
-	})
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	start := time.Now()
-	resp, err := a.HTTP.PostJSON(ctx, strings.TrimRight(k.BaseURL, "/")+"/chat/completions",
-		map[string]string{"Authorization": "Bearer " + k.Key}, payload)
-	now := time.Now().UTC()
-	k.LastCheckedAt = &now
-	k.VerifyMS = time.Since(start).Milliseconds()
-	if err != nil {
-		k.Verified = false
-		if k.Status == "" {
-			k.Status = "error"
+	candidates := verifyModels(k)
+	lastErr := ""
+	for _, modelName := range candidates {
+		payload, _ := json.Marshal(map[string]any{
+			"model":      modelName,
+			"messages":   []map[string]string{{"role": "user", "content": "Reply with exactly: OK"}},
+			"max_tokens": 8,
+		})
+		reqCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		start := time.Now()
+		resp, err := a.HTTP.PostJSON(reqCtx, strings.TrimRight(k.BaseURL, "/")+"/chat/completions",
+			map[string]string{"Authorization": "Bearer " + k.Key}, payload)
+		cancel()
+		now := time.Now().UTC()
+		k.LastCheckedAt = &now
+		k.VerifyMS = time.Since(start).Milliseconds()
+		if err != nil {
+			lastErr = textutil.TruncateRunes("verify: "+err.Error(), 300)
+			k.LastError = lastErr
+			continue
 		}
-		k.LastError = textutil.TruncateRunes("verify: "+err.Error(), 300)
-		return false
+		k.VerifyStatus = resp.Status
+		if resp.Status == 401 || resp.Status == 403 {
+			k.Verified = false
+			k.Status = "invalid"
+			k.LastError = fmt.Sprintf("verify http %d: %s", resp.Status, shortBody(resp.Body))
+			return false
+		}
+		if resp.Status < 200 || resp.Status >= 300 {
+			lastErr = fmt.Sprintf("verify http %d: %s", resp.Status, shortBody(resp.Body))
+			k.LastError = lastErr
+			continue
+		}
+		var out struct {
+			Model   string `json:"model"`
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(resp.Body, &out); err != nil || len(out.Choices) == 0 {
+			lastErr = "verify: response was not a chat completion"
+			k.LastError = lastErr
+			continue
+		}
+		k.Model = modelName
+		if k.Provider == providerSystemDuo {
+			k.Models = systemDuoModels()
+			base := strings.TrimSpace(k.AnthropicBaseURL)
+			if base == "" {
+				base = strings.TrimSuffix(strings.TrimRight(k.BaseURL, "/"), "/v1")
+			}
+			k.UsageNote = systemDuoUsageNote(base, modelName)
+		}
+		k.Verified = true
+		k.Status = "active"
+		k.VerifiedAt = &now
+		k.LastError = ""
+		if out.Model != "" {
+			k.VerifyModel = out.Model
+		}
+		k.VerifyReply = textutil.TruncateRunes(strings.TrimSpace(out.Choices[0].Message.Content), 120)
+		return true
 	}
-	k.VerifyStatus = resp.Status
-	if resp.Status == 401 || resp.Status == 403 {
-		k.Verified = false
-		k.Status = "invalid"
-		k.LastError = fmt.Sprintf("verify http %d: %s", resp.Status, shortBody(resp.Body))
-		return false
-	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		k.Verified = false
+	k.Verified = false
+	if k.Status != "invalid" {
 		k.Status = "error"
-		k.LastError = fmt.Sprintf("verify http %d: %s", resp.Status, shortBody(resp.Body))
-		return false
 	}
-	var out struct {
-		Model   string `json:"model"`
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
+	if lastErr == "" {
+		lastErr = "verify: no model succeeded"
 	}
-	if err := json.Unmarshal(resp.Body, &out); err != nil || len(out.Choices) == 0 {
-		k.Verified = false
-		k.Status = "error"
-		k.LastError = "verify: response was not a chat completion"
-		return false
+	k.LastError = lastErr
+	return false
+}
+
+func systemDuoModels() []string {
+	return []string{"vllm-sr/mobius-1-flash", "vllm-sr/auto", "vllm-sr/mobius-1"}
+}
+
+func systemDuoUsageNote(base, modelName string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		base = "https://app.vllm-sr.ai"
 	}
-	k.Verified = true
-	k.Status = "active"
-	k.VerifiedAt = &now
-	k.LastError = ""
-	if out.Model != "" {
-		k.VerifyModel = out.Model
+	if strings.TrimSpace(modelName) == "" {
+		modelName = "vllm-sr/mobius-1-flash"
 	}
-	k.VerifyReply = textutil.TruncateRunes(strings.TrimSpace(out.Choices[0].Message.Content), 120)
-	return true
+	return "No account needed. OpenAI: base_url=" + base + "/v1 model=" + modelName +
+		" Bearer key. Claude Code: ANTHROPIC_BASE_URL=" + base +
+		" ANTHROPIC_AUTH_TOKEN=<key> ANTHROPIC_MODEL=" + modelName + "."
+}
+
+func verifyModels(k *model.Key) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			return
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	add(k.Model)
+	for _, m := range k.Models {
+		add(m)
+	}
+	if k.Provider == providerSystemDuo {
+		for _, m := range systemDuoModels() {
+			add(m)
+		}
+	}
+	if len(out) == 0 {
+		add("vllm-sr/auto")
+	}
+	return out
 }
 
 // claimItemKeys verifies API-key shaped secrets posted inside collected items

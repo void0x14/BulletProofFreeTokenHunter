@@ -45,7 +45,7 @@ func main() {
 	if err != nil {
 		logger.Fatalf("store init: %v", err)
 	}
-	httpClient := httpclient.New(15 * time.Second)
+	httpClient := httpclient.New(cfg.HTTPTimeout)
 	httpClient.Browser = browser.New(cfg.CDPURL, cfg.BrowserTimeout)
 
 	var aiClient *ai.Client

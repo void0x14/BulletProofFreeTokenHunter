@@ -5,11 +5,11 @@
 // native TamOtonomCaptchaSolver runs with zero page JS while it works (frame
 // tree geometry + one real mouse click at view_x+20, view_y+h/2). This client
 // therefore never calls Runtime.evaluate: it navigates its own target, watches
-// protocol-level state (network document response, frame tree, /json/list
-// title+url), lets the native solver do the work, and only as a fallback clicks
-// a provider widget frame using real Input.dispatchMouseEvent events, once
-// every 700ms, with no cooldown that burns attempts. Existing user tabs are
-// never touched; only the target created here is closed.
+// protocol-level state (network document response, frame tree, DOM iframe
+// geometry, /json/list title+url), lets the native solver work, and also clicks
+// provider widgets (including OOPIF Turnstile) with real Input.dispatchMouseEvent
+// events immediately and every 700ms. Existing user tabs are never touched;
+// only the target created here is closed.
 package browser
 
 import (
@@ -410,8 +410,9 @@ func findWidgetFrame(root frameNode) *widgetFrame {
 		if !main && n.Frame.ID != "" {
 			u := n.Frame.URL
 			lower := strings.ToLower(u)
+			name := strings.ToLower(n.Frame.Name)
 			if !strings.Contains(lower, "frame=challenge") && !strings.Contains(lower, "bframe") {
-				cf := strings.Contains(lower, "challenges.cloudflare.com") || strings.Contains(lower, "turnstile")
+				cf := strings.Contains(lower, "challenges.cloudflare.com") || strings.Contains(lower, "turnstile") || strings.HasPrefix(name, "cf-chl-widget")
 				hc := strings.Contains(lower, "hcaptcha.com")
 				rc := strings.Contains(lower, "recaptcha")
 				if cf || hc || rc {
@@ -427,6 +428,140 @@ func findWidgetFrame(root frameNode) *widgetFrame {
 		return nil
 	}
 	return walk(root, true)
+}
+
+type domNode struct {
+	NodeID          int       `json:"nodeId"`
+	NodeName        string    `json:"nodeName"`
+	LocalName       string    `json:"localName"`
+	Attributes      []string  `json:"attributes"`
+	ContentDocument *domNode  `json:"contentDocument"`
+	ShadowRoots     []domNode `json:"shadowRoots"`
+	Children        []domNode `json:"children"`
+}
+
+type widgetPoint struct {
+	X    float64
+	Y    float64
+	URL  string
+	CF   bool
+	Node int
+}
+
+func domAttr(attrs []string, name string) string {
+	for i := 0; i+1 < len(attrs); i += 2 {
+		if strings.EqualFold(attrs[i], name) {
+			return attrs[i+1]
+		}
+	}
+	return ""
+}
+
+// findWidgetDOM locates a provider iframe through the protocol DOM tree. CDP
+// Page.getFrameTree omits out-of-process iframes, which is where Turnstile,
+// hCaptcha and reCAPTCHA widgets live; DOM.getDocument(pierce=true) returns the
+// iframe node and DOM.getBoxModel yields its viewport rectangle. This mirrors
+// TamOtonomCaptchaSolver.cc FindWidgetPoint without executing any page JS.
+func (s *session) findWidgetDOM(ctx context.Context) *widgetPoint {
+	raw, err := s.call(ctx, "DOM.getDocument", map[string]any{"depth": -1, "pierce": true})
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		Root domNode `json:"root"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var nodes []*domNode
+	var walk func(n *domNode)
+	walk = func(n *domNode) {
+		if n == nil {
+			return
+		}
+		if strings.EqualFold(n.LocalName, "iframe") || strings.EqualFold(n.NodeName, "iframe") {
+			src := domAttr(n.Attributes, "src")
+			lower := strings.ToLower(src)
+			if lower != "" && !strings.Contains(lower, "frame=challenge") && !strings.Contains(lower, "bframe") {
+				cf := strings.Contains(lower, "challenges.cloudflare.com") || strings.Contains(lower, "turnstile")
+				hc := strings.Contains(lower, "hcaptcha.com")
+				rc := strings.Contains(lower, "recaptcha")
+				if cf || hc || rc {
+					nodes = append(nodes, n)
+				}
+			}
+		}
+		for i := range n.ShadowRoots {
+			walk(&n.ShadowRoots[i])
+		}
+		for i := range n.Children {
+			walk(&n.Children[i])
+		}
+		if n.ContentDocument != nil {
+			walk(n.ContentDocument)
+		}
+	}
+	walk(&doc.Root)
+	for _, n := range nodes {
+		rawBox, err := s.call(ctx, "DOM.getBoxModel", map[string]any{"nodeId": n.NodeID})
+		if err != nil {
+			continue
+		}
+		var bm struct {
+			Model struct {
+				Content []float64 `json:"content"`
+				Border  []float64 `json:"border"`
+			} `json:"model"`
+		}
+		if json.Unmarshal(rawBox, &bm) != nil {
+			continue
+		}
+		quad := bm.Model.Content
+		if len(quad) != 8 {
+			quad = bm.Model.Border
+		}
+		if len(quad) != 8 {
+			continue
+		}
+		minX, minY := quad[0], quad[1]
+		maxX, maxY := quad[0], quad[1]
+		for i := 0; i < 8; i += 2 {
+			if quad[i] < minX {
+				minX = quad[i]
+			}
+			if quad[i] > maxX {
+				maxX = quad[i]
+			}
+			if quad[i+1] < minY {
+				minY = quad[i+1]
+			}
+			if quad[i+1] > maxY {
+				maxY = quad[i+1]
+			}
+		}
+		wpx, hpx := maxX-minX, maxY-minY
+		if wpx < 40 || hpx < 20 {
+			continue
+		}
+		src := domAttr(n.Attributes, "src")
+		lower := strings.ToLower(src)
+		cf := strings.Contains(lower, "challenges.cloudflare.com") || strings.Contains(lower, "turnstile")
+		rx := wpx / 2
+		if wpx >= 120 {
+			if cf {
+				rx = 20
+			} else {
+				rx = 26
+			}
+		}
+		x := minX + rx
+		y := minY + hpx/2
+		if x <= 0 || y <= 0 {
+			continue
+		}
+		return &widgetPoint{X: x, Y: y, URL: src, CF: cf, Node: n.NodeID}
+	}
+	return nil
 }
 
 func (s *session) state() (reqID string, status int, mime string, loaded bool) {
@@ -593,16 +728,18 @@ func (s *session) HumanClickAt(ctx context.Context, x, y float64, salt uint32) e
 }
 
 // waitSettled polls only protocol level state. No page JavaScript is executed.
-// If a provider widget frame is still present after a short grace period (the
-// native VoidChrome solver usually clicks within ~750ms), a fallback real
-// mouse click is sent once every 700ms.
+// While a challenge is active it mirrors TamOtonomCaptchaSolver.cc: locate the
+// provider widget via frame tree and DOM iframe geometry, click immediately
+// with a real mouse event, and retry once every 700ms until the page clears.
 func (s *session) waitSettled(ctx context.Context, start time.Time) (targetInfo, bool, error) {
 	const (
-		clickGrace = 1400 * time.Millisecond
 		clickDelay = 700 * time.Millisecond
 		pollEvery  = 200 * time.Millisecond
+		domEvery   = 250 * time.Millisecond
 	)
 	lastClick := time.Time{}
+	lastDOM := time.Time{}
+	var domWidget *widgetPoint
 	activeSeen := false
 	for {
 		ts, _ := s.client.targetInfo(ctx, s.targetID)
@@ -619,15 +756,31 @@ func (s *session) waitSettled(ctx context.Context, start time.Time) (targetInfo,
 		active := challengeTitleRe.MatchString(title) || challengeURLRe.MatchString(url) || widget != nil
 		if active {
 			activeSeen = true
-			if widget != nil && time.Since(start) >= clickGrace && time.Since(lastClick) >= clickDelay {
+			if time.Since(lastDOM) >= domEvery {
+				domWidget = s.findWidgetDOM(ctx)
+				lastDOM = time.Now()
+			}
+			if time.Since(lastClick) >= clickDelay {
 				salt := uint32(s.clicked)*977 + uint32(time.Now().UnixNano()&0xffff)
-				if ok, err := s.clickFrame(ctx, widget, salt); err == nil && ok {
+				clickedOK := false
+				if domWidget != nil {
+					if err := s.HumanClickAt(ctx, domWidget.X, domWidget.Y, salt); err == nil {
+						clickedOK = true
+					}
+				} else if widget != nil {
+					if ok, err := s.clickFrame(ctx, widget, salt); err == nil && ok {
+						clickedOK = true
+					}
+				}
+				if clickedOK {
 					s.mu.Lock()
 					s.clicked++
 					s.mu.Unlock()
 					lastClick = time.Now()
 				}
 			}
+		} else {
+			domWidget = nil
 		}
 		elapsed := time.Since(start)
 		if !active && title != "" && strings.HasPrefix(url, "http") && (loaded || elapsed > 2500*time.Millisecond) {

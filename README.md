@@ -27,12 +27,15 @@ go build -o bin/hunter ./cmd/hunter
 Dashboard varsayılan olarak `http://127.0.0.1:8788/` adresinde açılır.
 Telegram push için `.env` içinde `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` doldurulur.
 Kurulum gerekmez; HTTP katmanı sistemdeki `curl` ikilisini kullanır, `curl` yoksa
-`net/http`'ye düşer. GET isteği 403/503 veya Cloudflare challenge ile dönerse
-`HUNTER_CDP_URL` (varsayılan `http://127.0.0.1:9222`) üzerindeki gerçek
-VoidChrome/Chrome'a bağlanır: yalnız kendi açtığı hedef sekmeyi kullanır, sayfaya
-JS enjekte etmez, yerel `TamOtonomCaptchaSolver`'ın çözmesini bekler ve sekmeyi
-kapatır. FlareSolverr kullanılmaz. Dashboard'daki "Delivered API Keys" bölümü ve
-`GET /api/keys` çalışan anahtarları hazır kullanım bilgisiyle verir.
+`net/http`'ye düşer. GET isteği 403/503 veya 200 dönen Cloudflare interstitial
+HTML'i (`cf_chl_opt` / `challenge-platform`) ile karşılaşırsa `HUNTER_CDP_URL`
+(varsayılan `http://127.0.0.1:9222`) üzerindeki gerçek VoidChrome/Chrome'a bağlanır:
+yalnız kendi açtığı hedef sekmeyi kullanır, sayfaya JS enjekte etmez, çerçeve ağacı
+ve DOM iframe geometrisiyle (OOPIF Turnstile dahil) widget'ı bulup gerçek fare
+tıklamasını 700ms'de bir tekrarlar, yerel `TamOtonomCaptchaSolver` ile birlikte
+challenge'ı çözer ve sekmeyi kapatır. FlareSolverr kullanılmaz. Dashboard'daki
+"Delivered API Keys" bölümü ve `GET /api/keys` çalışan anahtarları hazır kullanım
+bilgisiyle verir.
 
 Sistem `curl` gerektirir. Docker imajında hazır gelir:
 
@@ -69,7 +72,7 @@ data/
 | Kataloglar | OpenRouter, Vercel AI Gateway, Kilo, OpenCode Zen, LLM7, bypassed.sh | 15m |
 | LiteLLM | `model_prices_and_context_window.json` sıfır maliyetli chat modelleri | 1h |
 | GitHub | repo arama + watch repolarda commit/PR/release eventleri | 30m |
-| Reddit | Opsiyonel (`REDDIT_SUBS` boşsa kapalı); Reddit birçok IP'yi 403 ile engeller, proxy/mirror gerekir | 15m |
+| Reddit | PullPush kamu arşivi (`api.pullpush.io`, son 365 gün, `REDDIT_URL_FORMAT` ile değiştirilebilir); Reddit'in kendi JSON ucu 403 verir | 15m |
 | RSS | `RSS_FEEDS` ile özel akışlar | 5m |
 | URLScan | `urlscan.io` search (opsiyonel anahtar) | 30m |
 | Shodan/Censys/FOFA | anahtar varsa host search | 30m |
@@ -109,8 +112,9 @@ kalmaz, gerçek anahtarı teslim eder:
    gerekmez. `POST /api/keys/challenge` ile taze PoW challenge alınır,
    `sha256(challenge + ":" + nonce)` en az `difficulty` baş sıfır bit üretecek nonce
    Go içinde çözülür, `POST /api/keys` ile anahtar alınır. Anahtar önce diske yazılır
-   (`keys/vllm-sr-*.txt`), sonra `POST /v1/chat/completions` (`model=vllm-sr/auto`)
-   ile canlı doğrulanır. Çalışan doğrulanmış anahtar varsa yeni anahtar yaratılmaz
+   (`keys/vllm-sr-*.txt`), sonra `POST /v1/chat/completions` ile canlı doğrulanır;
+   `vllm-sr/mobius-1-flash`, `vllm-sr/auto`, `vllm-sr/mobius-1` sırayla denenir,
+   HTTP 200 veren model kaydedilir ve teslim edilir. Çalışan doğrulanmış anahtar varsa yeni anahtar yaratılmaz
    (IP kotası yakılmaz); anahtar günde bir kez tazelenir.
 2. **İlanlarda paylaşılan anahtarlar**: sinyalin `base_url`i ve `keys` alanındaki
    adaylar `GET /models` + canlı `chat/completions` ile sınanır; yalnız HTTP 200
@@ -164,7 +168,7 @@ Tüm ayarlar ortam değişkeni veya `.env` ile verilir; tam liste `.env.example`
 - `HUNTER_DATA_DIR` (varsayılan `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
-- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
 - `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (rate limit için önerilir), `BYPASSED_API_KEY`

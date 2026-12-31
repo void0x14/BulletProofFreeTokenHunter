@@ -86,6 +86,13 @@ func (c *Client) do(ctx context.Context, method, rawurl string, headers map[stri
 				Via:         page.Via,
 			}, nil
 		}
+		if ferr != nil {
+			return nil, fmt.Errorf("challenge fallback failed: %w", ferr)
+		}
+		if page == nil || len(page.Content) == 0 {
+			return nil, errors.New("challenge fallback returned an empty page")
+		}
+		return nil, errors.New("challenge fallback could not clear challenge")
 	}
 	return resp, nil
 }
@@ -94,10 +101,24 @@ func looksChallenged(r *Response) bool {
 	if r == nil || r.Status == 0 {
 		return false
 	}
-	if r.Status != 403 && r.Status != 503 {
+	if r.Status == 403 || r.Status == 503 {
+		return true
+	}
+	if r.Status != 200 {
 		return false
 	}
-	return true
+	body := r.Body
+	if len(body) > 64<<10 {
+		body = body[:64<<10]
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "cf_chl_opt") || strings.Contains(lower, "__cf_chl") || strings.Contains(lower, "/cdn-cgi/challenge-platform/") || strings.Contains(lower, "cf-browser-verification") {
+		return true
+	}
+	if strings.Contains(lower, "<title>just a moment") || strings.Contains(lower, "checking your browser") || strings.Contains(lower, "verify you are human") {
+		return true
+	}
+	return false
 }
 
 func hasHeader(headers map[string]string, name string) bool {
