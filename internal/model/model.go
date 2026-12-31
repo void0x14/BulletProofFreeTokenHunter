@@ -95,3 +95,32 @@ type PushMessage struct {
 	Attempts  int       `json:"attempts"`
 	LastError string    `json:"last_error,omitempty"`
 }
+
+// Key is a real, obtained API key delivered to the user. It is stored as its
+// own plain-text .txt file under data/keys; no database and no index.
+type Key struct {
+	ID               string     `json:"id"`
+	Provider         string     `json:"provider"`
+	Label            string     `json:"label,omitempty"`
+	BaseURL          string     `json:"base_url"`
+	Key              string     `json:"key"`
+	Model            string     `json:"model,omitempty"`
+	Models           []string   `json:"models,omitempty"`
+	EnvKey           string     `json:"env_key,omitempty"`
+	AnthropicBaseURL string     `json:"anthropic_base_url,omitempty"`
+	Limits           string     `json:"limits,omitempty"`
+	Source           string     `json:"source,omitempty"`
+	SourceItemID     string     `json:"source_item_id,omitempty"`
+	SourceURL        string     `json:"source_url,omitempty"`
+	Status           string     `json:"status"` // active, invalid, error
+	Verified         bool       `json:"verified"`
+	VerifyStatus     int        `json:"verify_status,omitempty"`
+	VerifyModel      string     `json:"verify_model,omitempty"`
+	VerifyReply      string     `json:"verify_reply,omitempty"`
+	VerifyMS         int64      `json:"verify_ms,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+	UsageNote        string     `json:"usage_note,omitempty"`
+	ObtainedAt       time.Time  `json:"obtained_at"`
+	VerifiedAt       *time.Time `json:"verified_at,omitempty"`
+	LastCheckedAt    *time.Time `json:"last_checked_at,omitempty"`
+}

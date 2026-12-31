@@ -3,7 +3,6 @@ package httpclient
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,19 +12,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/browser"
 )
 
 const DefaultUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 // Client prefers the system curl binary (same TLS/HTTP fingerprint as a real
-// browser request; this is what gets around Linux.do's 403 for Go/Node
-// clients), with a Go net/http fallback when curl is missing. FlareSolverr is
-// an optional fallback for 403/503 responses.
+// browser request), with a Go net/http fallback when curl is missing. When a
+// GET is answered with a Cloudflare challenge (403/503 or interstitial HTML),
+// it falls back to the real VoidChrome/Chrome CDP browser, which the profile's
+// native solver clears without any page-JS injection.
 type Client struct {
-	Timeout         time.Duration
-	UserAgent       string
-	FlareSolverrURL string
-	curlPath        string
+	Timeout   time.Duration
+	UserAgent string
+	Browser   *browser.Client
+	curlPath  string
 }
 
 type Response struct {
@@ -72,12 +74,30 @@ func (c *Client) do(ctx context.Context, method, rawurl string, headers map[stri
 	if err != nil {
 		return resp, err
 	}
-	if method == http.MethodGet && c.FlareSolverrURL != "" && (resp.Status == 403 || resp.Status == 503) {
-		if fs, ferr := c.viaFlareSolverr(ctx, rawurl); ferr == nil && len(fs.Body) > 0 {
-			return fs, nil
+	if method == http.MethodGet && c.Browser != nil && looksChallenged(resp) {
+		start := time.Now()
+		page, ferr := c.Browser.Fetch(ctx, rawurl)
+		if ferr == nil && page != nil && len(page.Content) > 0 && !page.Challenge {
+			return &Response{
+				Body:        []byte(page.Content),
+				Status:      page.Status,
+				ContentType: page.ContentType,
+				Latency:     time.Since(start),
+				Via:         page.Via,
+			}, nil
 		}
 	}
 	return resp, nil
+}
+
+func looksChallenged(r *Response) bool {
+	if r == nil || r.Status == 0 {
+		return false
+	}
+	if r.Status != 403 && r.Status != 503 {
+		return false
+	}
+	return true
 }
 
 func hasHeader(headers map[string]string, name string) bool {
@@ -191,42 +211,4 @@ func (c *Client) viaGo(ctx context.Context, method, rawurl string, headers map[s
 		return nil, err
 	}
 	return &Response{Body: b, Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Latency: latency, Via: "go"}, nil
-}
-
-func (c *Client) viaFlareSolverr(ctx context.Context, rawurl string) (*Response, error) {
-	payload := map[string]any{"cmd": "request.get", "url": rawurl, "maxTimeout": int(c.Timeout.Milliseconds())}
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.FlareSolverrURL, "/")+"/v1", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	hc := &http.Client{Timeout: c.Timeout + 10*time.Second}
-	start := time.Now()
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, err
-	}
-	var parsed struct {
-		Solution struct {
-			Response string `json:"response"`
-			Status   int    `json:"status"`
-		} `json:"solution"`
-	}
-	if err := json.Unmarshal(b, &parsed); err != nil {
-		return nil, err
-	}
-	if parsed.Solution.Response == "" {
-		return nil, errors.New("flaresolverr: empty response")
-	}
-	status := parsed.Solution.Status
-	if status == 0 {
-		status = http.StatusOK
-	}
-	return &Response{Body: []byte(parsed.Solution.Response), Status: status, ContentType: "text/html", Latency: time.Since(start), Via: "flaresolverr"}, nil
 }

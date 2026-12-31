@@ -39,10 +39,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/items", s.handleItems)
 	mux.HandleFunc("GET /api/items/{id}", s.handleItem)
 	mux.HandleFunc("GET /api/gateways", s.handleGateways)
+	mux.HandleFunc("GET /api/keys", s.handleKeys)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /rss.xml", s.handleRSS)
 	mux.HandleFunc("GET /api/states", s.handleStates)
 	mux.HandleFunc("POST /api/collect", s.handleCollect)
+	mux.HandleFunc("POST /api/acquire", s.handleAcquire)
 	mux.HandleFunc("POST /api/push/flush", s.handleFlush)
 	return withLogging(s.Log, mux)
 }
@@ -232,6 +234,8 @@ type statsResponse struct {
 	GatewaysStatus map[string]int               `json:"gateways_status"`
 	OpenGateways   int                          `json:"open_gateways"`
 	FreeModelCount int                          `json:"free_model_count"`
+	KeysDelivered  int                          `json:"keys_delivered"`
+	KeysStored     int                          `json:"keys_stored"`
 	States         map[string]map[string]string `json:"states"`
 	DataDir        string                       `json:"data_dir"`
 	TelegramOn     bool                         `json:"telegram_enabled"`
@@ -277,7 +281,137 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.FreeModelCount += g.FreeCount
 	}
+	keys := s.Store.ListKeys()
+	resp.KeysStored = len(keys)
+	for _, k := range keys {
+		if k.Status == "active" && k.Verified {
+			resp.KeysDelivered++
+		}
+	}
 	writeJSON(w, 200, resp)
+}
+
+func keyReady(k *model.Key) map[string]any {
+	envKey := strings.TrimSpace(k.EnvKey)
+	if envKey == "" {
+		envKey = "OPENAI_API_KEY"
+	}
+	ready := map[string]any{
+		"env_key": envKey,
+		"env":     envKey + "=" + k.Key,
+	}
+	if strings.TrimSpace(k.BaseURL) != "" {
+		modelName := k.Model
+		if modelName == "" {
+			modelName = "<model>"
+		}
+		ready["openai"] = map[string]string{
+			"base_url": k.BaseURL,
+			"api_key":  k.Key,
+			"model":    modelName,
+		}
+		ready["curl"] = fmt.Sprintf("curl -sS %s/chat/completions -H 'Authorization: Bearer %s' -H 'Content-Type: application/json' -d '{\"model\":\"%s\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}'",
+			strings.TrimRight(k.BaseURL, "/"), k.Key, modelName)
+	}
+	if strings.TrimSpace(k.AnthropicBaseURL) != "" {
+		ready["anthropic"] = map[string]string{
+			"base_url":   k.AnthropicBaseURL,
+			"auth_token": k.Key,
+			"model":      k.Model,
+		}
+	}
+	return ready
+}
+
+func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	status := strings.ToLower(strings.TrimSpace(q.Get("status")))
+	all := parseBoolParam(q.Get("all"))
+	keys := s.Store.ListKeys()
+	views := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		if status != "" {
+			if strings.ToLower(k.Status) != status {
+				continue
+			}
+		} else if !all && !(k.Status == "active" && k.Verified) {
+			continue
+		}
+		views = append(views, map[string]any{
+			"id":                 k.ID,
+			"provider":           k.Provider,
+			"label":              k.Label,
+			"base_url":           k.BaseURL,
+			"key":                k.Key,
+			"model":              k.Model,
+			"models":             k.Models,
+			"env_key":            k.EnvKey,
+			"anthropic_base_url": k.AnthropicBaseURL,
+			"limits":             k.Limits,
+			"source":             k.Source,
+			"source_item_id":     k.SourceItemID,
+			"source_url":         k.SourceURL,
+			"status":             k.Status,
+			"verified":           k.Verified,
+			"verify_status":      k.VerifyStatus,
+			"verify_model":       k.VerifyModel,
+			"verify_reply":       k.VerifyReply,
+			"verify_ms":          k.VerifyMS,
+			"last_error":         k.LastError,
+			"usage_note":         k.UsageNote,
+			"obtained_at":        k.ObtainedAt,
+			"verified_at":        k.VerifiedAt,
+			"last_checked_at":    k.LastCheckedAt,
+			"ready":              keyReady(k),
+		})
+	}
+	if strings.EqualFold(q.Get("format"), "env") {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		for _, k := range keys {
+			if status != "" {
+				if strings.ToLower(k.Status) != status {
+					continue
+				}
+			} else if !all && !(k.Status == "active" && k.Verified) {
+				continue
+			}
+			envKey := k.EnvKey
+			if envKey == "" {
+				envKey = "OPENAI_API_KEY"
+			}
+			fmt.Fprintf(w, "# %s (%s) status=%s verified=%t\n", k.Label, k.Provider, k.Status, k.Verified)
+			fmt.Fprintf(w, "%s=%s\n", envKey, k.Key)
+			if k.BaseURL != "" {
+				fmt.Fprintf(w, "# base_url=%s model=%s\n", k.BaseURL, k.Model)
+			}
+			w.Write([]byte("\n"))
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]any{"total": len(views), "keys": views})
+}
+
+func (s *Server) handleAcquire(w http.ResponseWriter, r *http.Request) {
+	if !s.adminOK(r) {
+		writeJSON(w, 403, map[string]string{"error": "admin token required"})
+		return
+	}
+	if _, ok := s.Sched.Jobs["acquire"]; !ok {
+		writeJSON(w, 400, map[string]string{"error": "acquire job disabled (HUNTER_AUTO_ACQUIRE=false)"})
+		return
+	}
+	if parseBoolParam(r.URL.Query().Get("sync")) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		writeJSON(w, 200, s.Sched.RunJob(ctx, "acquire"))
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		s.Sched.RunJob(ctx, "acquire")
+	}()
+	writeJSON(w, 202, map[string]string{"ok": "queued", "job": "acquire"})
 }
 
 func (s *Server) handleStates(w http.ResponseWriter, r *http.Request) {
@@ -473,6 +607,13 @@ a:hover{text-decoration:underline}
 input,select,button{background:#0b1118;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font:inherit}
 button{cursor:pointer}
 .muted{color:var(--muted)}
+.badge-ok{display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;color:#fff;background:#238636;margin-right:6px}
+.keycard{padding:12px;border-bottom:1px solid var(--line)}
+.keycard:last-child{border-bottom:0}
+.keyrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.keyval{background:#0b1118;border:1px solid var(--line);border-radius:6px;padding:5px 8px;color:var(--blue);word-break:break-all}
+.copybtn{padding:5px 10px;font-size:12px}
+.snippet{margin:8px 0 0;padding:8px;background:#0b1118;border:1px solid var(--line);border-radius:6px;color:var(--muted);white-space:pre-wrap;word-break:break-all;font-size:12px}
 </style>
 </head>
 <body>
@@ -493,6 +634,10 @@ button{cursor:pointer}
   <span class="muted" id="updated"></span>
 </div>
 <main>
+  <section style="grid-column:1/-1">
+    <h2><span>Delivered API Keys</span><span id="keyCount"></span></h2>
+    <div id="keys"></div>
+  </section>
   <section>
     <h2><span>Signals</span><span id="itemCount"></span></h2>
     <div class="list" id="items"></div>
@@ -512,14 +657,26 @@ async function load(){
   if(q)p.set('q',q); if(v)p.set('verdict',v); if(s)p.set('source',s);
   p.set('limit','150');
   if(sort==='extreme')p.set('extreme','1');
-  const [st,it,gw]=await Promise.all([fetch('/api/stats').then(r=>r.json()),fetch('/api/items?'+p).then(r=>r.json()),fetch('/api/gateways').then(r=>r.json())]);
+  const [st,it,gw,keysResp]=await Promise.all([fetch('/api/stats').then(r=>r.json()),fetch('/api/items?'+p).then(r=>r.json()),fetch('/api/gateways').then(r=>r.json()),fetch('/api/keys').then(r=>r.json())]);
   let items=it.items||[];
+  const keys=keysResp.keys||[];
+  $('keyCount').textContent=keys.length+' ready';
+  $('keys').innerHTML=keys.map(k=>{
+    const r=k.ready||{};
+    const line=(r.env||'')+(r.curl?'\n'+r.curl:'');
+    return '<div class="keycard"><div class="t"><span class="badge-ok">VERIFIED</span> '+esc(k.label||k.provider)+' <span class="muted">('+esc(k.provider)+')</span></div>'+
+      '<div class="keyrow"><code class="keyval">'+esc(k.key)+'</code><button class="copybtn" data-copy="'+esc(k.key)+'">copy key</button></div>'+
+      '<div class="m">base <code>'+esc(k.base_url)+'</code> · model <code>'+esc(k.model||'')+'</code>'+(k.verify_model?' → routed <code>'+esc(k.verify_model)+'</code>':'')+' · HTTP '+esc(k.verify_status||'')+' · '+esc(k.verify_ms||0)+'ms</div>'+
+      (k.usage_note?'<div class="m">'+esc(k.usage_note)+'</div>':'')+
+      '<pre class="snippet">'+esc(line)+'</pre>'+
+      '<div class="m" style="margin-top:6px">'+(k.source_url?'<a href="'+esc(k.source_url)+'" target="_blank" rel="noopener">source</a>':'')+'</div></div>';
+  }).join('')||'<div class="keycard muted">no active key delivered yet — the acquire job will fill this</div>';
   if(sort==='score')items.sort((a,b)=>(b.score-a.score)||String(b.first_seen_at).localeCompare(String(a.first_seen_at)));
   const srcSel=$('source');
   if(srcSel.options.length===1){
     Object.keys(st.by_source||{}).sort().forEach(k=>{const o=document.createElement('option');o.value=k;o.textContent=k+' ('+st.by_source[k]+')';srcSel.appendChild(o)});
   }
-  $('stats').innerHTML=[['items',st.items],['extreme',st.extreme],['freebies',st.freebies],['keys',st.with_keys],['gateways',st.gateways],['open gw',st.open_gateways],['free models',st.free_model_count],['24h',st.last_24h],['outbox',st.outbox],['pushed',st.pushed]].map(([k,v])=>'<span class="stat">'+k+' <b>'+esc(v)+'</b></span>').join('');
+  $('stats').innerHTML=[['items',st.items],['extreme',st.extreme],['freebies',st.freebies],['keys',st.keys_delivered],['gateways',st.gateways],['open gw',st.open_gateways],['free models',st.free_model_count],['24h',st.last_24h],['outbox',st.outbox],['pushed',st.pushed]].map(([k,v])=>'<span class="stat">'+k+' <b>'+esc(v)+'</b></span>').join('');
   $('itemCount').textContent=(it.total??items.length)+' total';
   $('gwCount').textContent=(gw.total??0)+' tracked';
   $('items').innerHTML=items.map(x=>{
@@ -549,6 +706,7 @@ let timer=null;
 $('q').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(load,350)});
 ['verdict','source','sort'].forEach(id=>$(id).addEventListener('change',load));
 $('refresh').addEventListener('click',load);
+document.addEventListener('click',e=>{const b=e.target.closest('.copybtn');if(!b)return;const v=b.dataset.copy||'';if(navigator.clipboard)navigator.clipboard.writeText(v);b.textContent='copied';setTimeout(()=>b.textContent='copy key',1200)});
 load(); setInterval(load,20000);
 </script>
 </body>

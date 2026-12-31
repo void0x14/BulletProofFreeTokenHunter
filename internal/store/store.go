@@ -26,6 +26,7 @@ type Store struct {
 	GatewaysDir string
 	OutboxDir   string
 	StateDir    string
+	KeysDir     string
 }
 
 var tempSeq atomic.Uint64
@@ -40,8 +41,9 @@ func New(root string) (*Store, error) {
 		GatewaysDir: filepath.Join(root, "gateways"),
 		OutboxDir:   filepath.Join(root, "outbox"),
 		StateDir:    filepath.Join(root, "state"),
+		KeysDir:     filepath.Join(root, "keys"),
 	}
-	for _, d := range []string{s.Root, s.ItemsDir, s.GatewaysDir, s.OutboxDir, s.StateDir} {
+	for _, d := range []string{s.Root, s.ItemsDir, s.GatewaysDir, s.OutboxDir, s.StateDir, s.KeysDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
@@ -370,4 +372,82 @@ func (s *Store) ReadStates() map[string]map[string]string {
 		out[strings.TrimSuffix(d.Name(), ".txt")] = m
 	}
 	return out
+}
+
+// KeyID derives a stable file id from provider + key without exposing the key
+// in the file name.
+func KeyID(provider, key string) string {
+	sum := sha256.Sum256([]byte(provider + "\x00" + key))
+	return Sanitize(strings.ToLower(provider)) + "-" + hex.EncodeToString(sum[:8])
+}
+
+func (s *Store) keyPath(id string) string {
+	return filepath.Join(s.KeysDir, Sanitize(id)+".txt")
+}
+
+func (s *Store) SaveKey(k *model.Key) error {
+	if k.ID == "" {
+		k.ID = KeyID(k.Provider, k.Key)
+	}
+	if k.ObtainedAt.IsZero() {
+		k.ObtainedAt = time.Now().UTC()
+	}
+	return writeJSON(s.keyPath(k.ID), k)
+}
+
+func (s *Store) GetKey(id string) (*model.Key, bool) {
+	b, err := os.ReadFile(s.keyPath(id))
+	if err != nil {
+		return nil, false
+	}
+	var k model.Key
+	if err := json.Unmarshal(b, &k); err != nil {
+		return nil, false
+	}
+	if k.ID == "" {
+		k.ID = strings.TrimSuffix(filepath.Base(s.keyPath(id)), ".txt")
+	}
+	return &k, true
+}
+
+func (s *Store) ListKeys() []*model.Key {
+	var out []*model.Key
+	entries, err := os.ReadDir(s.KeysDir)
+	if err != nil {
+		return out
+	}
+	for _, d := range entries {
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".txt") || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.KeysDir, d.Name()))
+		if err != nil {
+			continue
+		}
+		var k model.Key
+		if err := json.Unmarshal(b, &k); err != nil {
+			continue
+		}
+		if k.ID == "" {
+			k.ID = strings.TrimSuffix(d.Name(), ".txt")
+		}
+		out = append(out, &k)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ObtainedAt.Equal(out[j].ObtainedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].ObtainedAt.After(out[j].ObtainedAt)
+	})
+	return out
+}
+
+// FindActiveKey returns the newest active verified key for a provider.
+func (s *Store) FindActiveKey(provider string) (*model.Key, bool) {
+	for _, k := range s.ListKeys() {
+		if k.Provider == provider && k.Status == "active" && k.Verified && strings.TrimSpace(k.Key) != "" {
+			return k, true
+		}
+	}
+	return nil, false
 }

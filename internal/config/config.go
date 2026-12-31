@@ -26,7 +26,12 @@ type Config struct {
 	NRDMaxPerFeed           int
 	ScannerMaxItems         int
 
-	FlareSolverrURL string
+	CDPURL         string
+	BrowserTimeout time.Duration
+
+	AutoAcquire     bool
+	AcquireInterval time.Duration
+	SystemDuoURL    string
 
 	LinuxDoFeedURL     string
 	LinuxDoFallbackURL string
@@ -113,7 +118,12 @@ func Load() Config {
 		NRDMaxPerFeed:           int(envInt64("NRD_MAX_PER_FEED", 20)),
 		ScannerMaxItems:         int(envInt64("SCANNER_MAX_ITEMS", 20)),
 
-		FlareSolverrURL: env("FLARESOLVERR_URL", ""),
+		CDPURL:         env("HUNTER_CDP_URL", "http://127.0.0.1:9222"),
+		BrowserTimeout: envDuration("HUNTER_BROWSER_TIMEOUT", 35*time.Second),
+
+		AutoAcquire:     envBool("HUNTER_AUTO_ACQUIRE", true),
+		AcquireInterval: envDuration("HUNTER_ACQUIRE_INTERVAL", 30*time.Minute),
+		SystemDuoURL:    env("HUNTER_SYSTEMDUO_URL", "https://app.vllm-sr.ai"),
 
 		LinuxDoFeedURL:     env("LINUXDO_FEED_URL", "https://linux.do/c/welfare/36.rss"),
 		LinuxDoFallbackURL: env("LINUXDO_FALLBACK_URL", "https://linux.do/latest.rss"),

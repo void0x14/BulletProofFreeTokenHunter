@@ -13,7 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/acquire"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/ai"
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/browser"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/config"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/httpclient"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/pipeline"
@@ -44,7 +46,7 @@ func main() {
 		logger.Fatalf("store init: %v", err)
 	}
 	httpClient := httpclient.New(15 * time.Second)
-	httpClient.FlareSolverrURL = cfg.FlareSolverrURL
+	httpClient.Browser = browser.New(cfg.CDPURL, cfg.BrowserTimeout)
 
 	var aiClient *ai.Client
 	if cfg.AIBASEURL != "" && cfg.AIAPIKey != "" && cfg.AIModel != "" {
@@ -70,7 +72,14 @@ func main() {
 		Workers:     4,
 		Log:         logger,
 	}
-	sched := scheduler.New(cfg, st, httpClient, proc, prober, pushSvc, logger)
+	acq := &acquire.Acquirer{
+		Store:        st,
+		HTTP:         httpClient,
+		Log:          logger,
+		EnablePush:   cfg.TelegramEnabled,
+		SystemDuoURL: cfg.SystemDuoURL,
+	}
+	sched := scheduler.New(cfg, st, httpClient, proc, prober, pushSvc, acq, logger)
 
 	logger.Printf("hunter %s start data_dir=%s threshold_daily=%d threshold_total=%d telegram=%t ai=%t",
 		version, cfg.DataDir, cfg.MinDaily, cfg.MinTotal, cfg.TelegramEnabled, aiClient != nil)

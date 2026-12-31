@@ -58,7 +58,7 @@ func fetchLinuxDoRSS(ctx context.Context, client *httpclient.Client, opt LinuxDo
 		return nil, err
 	}
 	if resp.Status == 403 || resp.Status == 503 {
-		return nil, fmt.Errorf("linuxdo %s: http %d (Cloudflare challenge; set LINUXDO_COOKIE from a browser session or FLARESOLVERR_URL)", feedURL, resp.Status)
+		return nil, fmt.Errorf("linuxdo %s: http %d (Cloudflare challenge; set LINUXDO_COOKIE from a browser session or expose VoidChrome CDP via HUNTER_CDP_URL)", feedURL, resp.Status)
 	}
 	if resp.Status != 200 {
 		return nil, fmt.Errorf("linuxdo %s: http %d", feedURL, resp.Status)

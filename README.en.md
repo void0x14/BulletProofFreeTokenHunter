@@ -5,8 +5,9 @@
 An autonomous free-token / quota / API-key / gateway hunter written in Go.
 It collects signals from forums, Telegram channels, GitHub, model catalogs, certificate
 transparency logs, and scanner sources; probes candidate API gateways live; scores
-"extreme" against a 500M tokens/day threshold; pushes to Telegram; and serves a JSON API,
-HTML dashboard, and RSS feed.
+"extreme" against a 500M tokens/day threshold; obtains real API keys from no-account
+free offers and verifies them with a live chat completion before delivery; pushes to
+Telegram; and serves a JSON API, HTML dashboard, and RSS feed.
 
 **No database.** Every record is a plain-text `.txt` file. There is no shared index, lock,
 append log, or coordination; each writer only touches its own record file (chaos /
@@ -26,8 +27,13 @@ go build -o bin/hunter ./cmd/hunter
 The dashboard opens at `http://127.0.0.1:8788/` by default.
 For Telegram pushes fill in `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`.
 Nothing else to install; the HTTP layer uses the system `curl` binary (to get past
-Linux.do's 403 for Go/Node clients), falls back to `net/http` when curl is missing,
-and tries optional FlareSolverr on 403/503.
+Linux.do's 403 for Go/Node clients) and falls back to `net/http` when curl is missing.
+When a GET returns 403/503 or a Cloudflare challenge, it connects to the real
+VoidChrome/Chrome at `HUNTER_CDP_URL` (default `http://127.0.0.1:9222`): it uses only
+a target tab it opens itself, injects no page JS, waits for the native
+`TamOtonomCaptchaSolver`, and closes that tab. FlareSolverr is not used. The
+dashboard's "Delivered API Keys" panel and `GET /api/keys` return working keys with
+ready-to-use details.
 
 The system requires `curl`. The Docker image ships it:
 
@@ -44,6 +50,7 @@ data/
   gateways/<host>.txt          # one JSON .txt file per gateway
   outbox/<item-id>.txt         # Telegram queue (deleted after send)
   state/job-<name>.txt         # key=value state file per job
+  keys/<provider>-<hash>.txt   # delivered real API key record
 ```
 
 - `id = sha256(source + "\0" + externalID)[:12 hex]`
@@ -57,7 +64,7 @@ data/
 
 | Source | Method | Default |
 |---|---|---|
-| Linux.do | curl-first RSS (welfare/36 + fallback + extra feeds); if Cloudflare challenges, set `LINUXDO_COOKIE` / `LINUXDO_API_KEY+USERNAME` / FlareSolverr | 90s / extra 10m |
+| Linux.do | curl-first RSS (welfare/36 + fallback + extra feeds); on Cloudflare challenge uses CDP browser (`HUNTER_CDP_URL`), optional `LINUXDO_COOKIE` / `LINUXDO_API_KEY+USERNAME` | 90s / extra 10m |
 | NodeLoc | JSON API `topics?node=...` + detail fetch capped at 8 new topics | 90s |
 | Telegram | `t.me/s/<channel>` HTML parse | 60s |
 | Catalogs | OpenRouter, Vercel AI Gateway, Kilo, OpenCode Zen, LLM7, bypassed.sh | 15m |
@@ -95,6 +102,26 @@ while preserving FirstSeen.
   without quota/keys are re-classified through an OpenAI-compatible endpoint. Without a
   key, rule-based scoring only.
 
+## Key Delivery (`acquire`)
+
+The `acquire` job (default `HUNTER_AUTO_ACQUIRE=true`, every 30m) does not stop at
+listing offers; it delivers a real key:
+
+1. **System Duo / vLLM Semantic Router (`app.vllm-sr.ai`)**: no account, card, or
+   invite needed. It fetches a fresh PoW challenge from `POST /api/keys/challenge`,
+   solves `sha256(challenge + ":" + nonce)` for at least `difficulty` leading zero
+   bits in Go, and obtains the key with `POST /api/keys`. The key is written to disk
+   first (`keys/vllm-sr-*.txt`) and then verified live with
+   `POST /v1/chat/completions` (`model=vllm-sr/auto`). If an active verified key
+   already exists no new key is created (IP quota is not burned); keys are re-checked
+   once a day.
+2. **Keys posted in signals**: candidate values in the item's `keys` plus its
+   `base_url` are checked with `GET /models` + a live `chat/completions` call; only a
+   key returning HTTP 200 with a chat completion is delivered, failed ones are marked
+   `invalid`.
+3. Delivered keys are exposed via `GET /api/keys`, the dashboard, and (when enabled)
+   Telegram push with base URL, model, env variable, and a `curl` example.
+
 ## Gateway Verification
 
 API bases found in text (`/v1`, `/api/v1`, `/v1beta`, `chat/completions`, `models`) and
@@ -119,10 +146,12 @@ Each gateway is re-checked after `verify_interval`; transient failures retry in 
 | GET | `/api/items` | Filters: `source, verdict, kind, category, provider, extreme=1, min_score, pushed=0|1, q, limit, offset` |
 | GET | `/api/items/{id}` | Single signal |
 | GET | `/api/gateways` | Filters: `status, free=1`; working gateways first |
+| GET | `/api/keys` | Delivered working keys (+ `ready`: env, openai, anthropic, curl); `status=`, `all=1`, `format=env` |
 | GET | `/api/stats` | Counters + `state/job-*.txt` summary |
 | GET | `/api/states` | Job state files |
 | GET | `/rss.xml` | Latest 80 signals (API keys never leak into RSS) |
 | POST | `/api/collect?job=<name\|all>&sync=1` | Manual collection with admin token |
+| POST | `/api/acquire?sync=1` | Run key delivery immediately with admin token |
 | POST | `/api/push/flush` | Flush the queue immediately with admin token |
 
 Admin endpoints are disabled when `HUNTER_ADMIN_TOKEN` is empty; they accept
@@ -137,9 +166,11 @@ Every setting comes from environment variables or `.env`; the full list is in
 - `HUNTER_DATA_DIR` (default `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s)
+- `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (recommended for rate limits), `BYPASSED_API_KEY`
-- `LINUXDO_COOKIE` or `LINUXDO_API_KEY` + `LINUXDO_API_USERNAME` (Linux.do Cloudflare challenge bypass; alternative `FLARESOLVERR_URL`)
+- `LINUXDO_COOKIE` or `LINUXDO_API_KEY` + `LINUXDO_API_USERNAME` (optional; the main Cloudflare bypass is the CDP browser)
 - `SHODAN_API_KEY`, `CENSYS_API_ID/SECRET`, `FOFA_EMAIL/KEY`, `URLSCAN_API_KEY`
 - `HUNTER_AI_BASE_URL`, `HUNTER_AI_API_KEY`, `HUNTER_AI_MODEL`
 

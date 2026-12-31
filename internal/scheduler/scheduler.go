@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/acquire"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/collector"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/config"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/httpclient"
@@ -39,14 +40,15 @@ type Scheduler struct {
 	Proc   *pipeline.Processor
 	Prober *verify.Prober
 	Push   *push.Service
+	Acq    *acquire.Acquirer
 	Log    *log.Logger
 	Jobs   map[string]*Job
 	order  []string
 	mu     sync.Mutex
 }
 
-func New(cfg config.Config, st *store.Store, client *httpclient.Client, proc *pipeline.Processor, prober *verify.Prober, pushSvc *push.Service, logger *log.Logger) *Scheduler {
-	s := &Scheduler{Cfg: cfg, Store: st, HTTP: client, Proc: proc, Prober: prober, Push: pushSvc, Log: logger, Jobs: map[string]*Job{}}
+func New(cfg config.Config, st *store.Store, client *httpclient.Client, proc *pipeline.Processor, prober *verify.Prober, pushSvc *push.Service, acq *acquire.Acquirer, logger *log.Logger) *Scheduler {
+	s := &Scheduler{Cfg: cfg, Store: st, HTTP: client, Proc: proc, Prober: prober, Push: pushSvc, Acq: acq, Log: logger, Jobs: map[string]*Job{}}
 	s.register()
 	return s
 }
@@ -97,9 +99,11 @@ func (s *Scheduler) register() {
 	s.add("litellm", cfg.LiteLLMInterval, func(ctx context.Context) (int, error) {
 		return collector.CollectLiteLLM(ctx, s.HTTP, sink, cfg.LiteLLMURL)
 	})
-	s.add("reddit", cfg.RedditInterval, func(ctx context.Context) (int, error) {
-		return collector.CollectReddit(ctx, s.HTTP, sink, cfg.RedditSubs, cfg.RedditURLFormat)
-	})
+	if len(cfg.RedditSubs) > 0 {
+		s.add("reddit", cfg.RedditInterval, func(ctx context.Context) (int, error) {
+			return collector.CollectReddit(ctx, s.HTTP, sink, cfg.RedditSubs, cfg.RedditURLFormat)
+		})
+	}
 	if len(cfg.RSSFeeds) > 0 {
 		s.add("rss", cfg.RSSInterval, func(ctx context.Context) (int, error) {
 			total := 0
@@ -156,6 +160,11 @@ func (s *Scheduler) register() {
 	s.add("verify", cfg.VerifyTick, func(ctx context.Context) (int, error) {
 		return s.Prober.Run(ctx)
 	})
+	if cfg.AutoAcquire && s.Acq != nil {
+		s.add("acquire", cfg.AcquireInterval, func(ctx context.Context) (int, error) {
+			return s.Acq.Run(ctx)
+		})
+	}
 	s.add("push", cfg.PushInterval, func(ctx context.Context) (int, error) {
 		before := len(s.Store.ListOutbox())
 		if err := s.Push.Flush(ctx); err != nil {

@@ -5,7 +5,9 @@
 Go ile yazılmış otonom ücretsiz token / kota / API anahtarı / ağ geçidi avcısı.
 Forumlar, Telegram kanalları, GitHub, model katalogları, sertifika şeffaflık logları
 ve tarayıcı sinyallerini toplar; aday API ağ geçitlerini canlı problar; 500M token/gün
-eşiğine göre "extreme" skorlar; Telegram'a push eder; JSON API + HTML dashboard + RSS sunar.
+eşiğine göre "extreme" skorlar; hesapsız ücretsiz tekliflerden gerçek API anahtarı
+alıp canlı sohbet isteğiyle doğrular ve teslim eder; Telegram'a push eder; JSON API +
+HTML dashboard + RSS sunar.
 
 **Veritabanı yok.** Tüm kayıtlar düz metin `.txt` dosyalarıdır. Paylaşılan index, kilit,
 append-log veya koordinasyon yoktur; her yazıcı yalnız kendi kayıt dosyasına yazar
@@ -24,9 +26,13 @@ go build -o bin/hunter ./cmd/hunter
 
 Dashboard varsayılan olarak `http://127.0.0.1:8788/` adresinde açılır.
 Telegram push için `.env` içinde `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` doldurulur.
-Kurulum gerekmez; HTTP katmanı sistemdeki `curl` ikilisini kullanır (Linux.do'nun
-Go/Node istemcilerine verdiği 403'ü aşmak için), `curl` yoksa `net/http`'ye düşer,
-403/503'te opsiyonel FlareSolverr denenir.
+Kurulum gerekmez; HTTP katmanı sistemdeki `curl` ikilisini kullanır, `curl` yoksa
+`net/http`'ye düşer. GET isteği 403/503 veya Cloudflare challenge ile dönerse
+`HUNTER_CDP_URL` (varsayılan `http://127.0.0.1:9222`) üzerindeki gerçek
+VoidChrome/Chrome'a bağlanır: yalnız kendi açtığı hedef sekmeyi kullanır, sayfaya
+JS enjekte etmez, yerel `TamOtonomCaptchaSolver`'ın çözmesini bekler ve sekmeyi
+kapatır. FlareSolverr kullanılmaz. Dashboard'daki "Delivered API Keys" bölümü ve
+`GET /api/keys` çalışan anahtarları hazır kullanım bilgisiyle verir.
 
 Sistem `curl` gerektirir. Docker imajında hazır gelir:
 
@@ -43,6 +49,7 @@ data/
   gateways/<host>.txt          # her ağ geçidi ayrı JSON .txt dosyası
   outbox/<item-id>.txt         # Telegram kuyruğu (gönderilince silinir)
   state/job-<name>.txt         # iş başına key=value durum dosyası
+  keys/<provider>-<hash>.txt   # teslim edilen gerçek API anahtarı kaydı
 ```
 
 - `id = sha256(source + "\0" + externalID)[:12 hex]`
@@ -56,13 +63,13 @@ data/
 
 | Kaynak | Yöntem | Varsayılan |
 |---|---|---|
-| Linux.do | curl-first RSS (welfare/36 + fallback + ek feedler); Cloudflare challenge varsa `LINUXDO_COOKIE` / `LINUXDO_API_KEY+USERNAME` / FlareSolverr | 90s / ek 10m |
+| Linux.do | curl-first RSS (welfare/36 + fallback + ek feedler); Cloudflare challenge varsa CDP tarayıcı (`HUNTER_CDP_URL`), opsiyonel `LINUXDO_COOKIE` / `LINUXDO_API_KEY+USERNAME` | 90s / ek 10m |
 | NodeLoc | JSON API `topics?node=...` + yeni konularda detay cap 8 | 90s |
 | Telegram | `t.me/s/<kanal>` HTML parse | 60s |
 | Kataloglar | OpenRouter, Vercel AI Gateway, Kilo, OpenCode Zen, LLM7, bypassed.sh | 15m |
 | LiteLLM | `model_prices_and_context_window.json` sıfır maliyetli chat modelleri | 1h |
 | GitHub | repo arama + watch repolarda commit/PR/release eventleri | 30m |
-| Reddit | JSON (datacenter IP'de 403; `REDDIT_URL_FORMAT` ile proxy/mirror) | 15m |
+| Reddit | Opsiyonel (`REDDIT_SUBS` boşsa kapalı); Reddit birçok IP'yi 403 ile engeller, proxy/mirror gerekir | 15m |
 | RSS | `RSS_FEEDS` ile özel akışlar | 5m |
 | URLScan | `urlscan.io` search (opsiyonel anahtar) | 30m |
 | Shodan/Censys/FOFA | anahtar varsa host search | 30m |
@@ -93,6 +100,24 @@ tekrar görüldüğünde yeni dosya açılmaz, mevcut dosya güncellenir (FirstS
 - **AI (opsiyonel):** `HUNTER_AI_*` doluysa orta skorlu (35-79), kota/anahtarı olmayan
   adaylar OpenAI-uyumlu bir uçla ikinci kez sınıflandırılır. Anahtar yoksa sadece kural.
 
+## Anahtar Teslimi (`acquire`)
+
+`acquire` işi (varsayılan `HUNTER_AUTO_ACQUIRE=true`, 30m) yalnız ilan toplamakla
+kalmaz, gerçek anahtarı teslim eder:
+
+1. **System Duo / vLLM Semantic Router (`app.vllm-sr.ai`)**: hesap, kart veya davet
+   gerekmez. `POST /api/keys/challenge` ile taze PoW challenge alınır,
+   `sha256(challenge + ":" + nonce)` en az `difficulty` baş sıfır bit üretecek nonce
+   Go içinde çözülür, `POST /api/keys` ile anahtar alınır. Anahtar önce diske yazılır
+   (`keys/vllm-sr-*.txt`), sonra `POST /v1/chat/completions` (`model=vllm-sr/auto`)
+   ile canlı doğrulanır. Çalışan doğrulanmış anahtar varsa yeni anahtar yaratılmaz
+   (IP kotası yakılmaz); anahtar günde bir kez tazelenir.
+2. **İlanlarda paylaşılan anahtarlar**: sinyalin `base_url`i ve `keys` alanındaki
+   adaylar `GET /models` + canlı `chat/completions` ile sınanır; yalnız HTTP 200
+   sohbet yanıtı veren anahtar teslim edilir, başarısızlar `invalid` olarak işaretlenir.
+3. Teslim edilen anahtar `GET /api/keys`, dashboard ve (etkinse) Telegram push ile
+   base URL, model, ortam değişkeni ve `curl` örneğiyle birlikte verilir.
+
 ## Ağ Geçidi Doğrulama
 
 Metinde bulunan `/v1`, `/api/v1`, `/v1beta`, `chat/completions`, `models` gibi API
@@ -119,10 +144,12 @@ tekrar denenir.
 | GET | `/api/items` | Filtre: `source, verdict, kind, category, provider, extreme=1, min_score, pushed=0|1, q, limit, offset` |
 | GET | `/api/items/{id}` | Tek sinyal |
 | GET | `/api/gateways` | Filtre: `status, free=1`; açık ağ geçitleri önce |
+| GET | `/api/keys` | Teslim edilen çalışan anahtarlar (+ `ready`: env, openai, anthropic, curl); `status=`, `all=1`, `format=env` |
 | GET | `/api/stats` | Sayımlar + `state/job-*.txt` özeti |
 | GET | `/api/states` | İş durum dosyaları |
 | GET | `/rss.xml` | Son 80 sinyal (API anahtarları RSS'e sızmaz) |
 | POST | `/api/collect?job=<ad\|all>&sync=1` | Admin token ile manuel toplama |
+| POST | `/api/acquire?sync=1` | Admin token ile anahtar teslimini hemen çalıştır |
 | POST | `/api/push/flush` | Admin token ile kuyruğu hemen gönder |
 
 Admin uçları `HUNTER_ADMIN_TOKEN` boşsa kapalıdır; `X-Admin-Token` veya
@@ -137,9 +164,11 @@ Tüm ayarlar ortam değişkeni veya `.env` ile verilir; tam liste `.env.example`
 - `HUNTER_DATA_DIR` (varsayılan `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s)
+- `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (rate limit için önerilir), `BYPASSED_API_KEY`
-- `LINUXDO_COOKIE` veya `LINUXDO_API_KEY` + `LINUXDO_API_USERNAME` (Linux.do Cloudflare challenge aşımı; alternatif `FLARESOLVERR_URL`)
+- `LINUXDO_COOKIE` veya `LINUXDO_API_KEY` + `LINUXDO_API_USERNAME` (opsiyonel; asıl Cloudflare aşımı CDP tarayıcıdır)
 - `SHODAN_API_KEY`, `CENSYS_API_ID/SECRET`, `FOFA_EMAIL/KEY`, `URLSCAN_API_KEY`
 - `HUNTER_AI_BASE_URL`, `HUNTER_AI_API_KEY`, `HUNTER_AI_MODEL`
 
