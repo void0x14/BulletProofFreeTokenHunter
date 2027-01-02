@@ -27,8 +27,22 @@ type Config struct {
 	NRDMaxPerFeed           int
 	ScannerMaxItems         int
 
-	CDPURL         string
-	BrowserTimeout time.Duration
+	CDPURL              string
+	BrowserTimeout      time.Duration
+	EmailDomain         string
+	IMAPHost            string
+	IMAPPort            int
+	IMAPUser            string
+	IMAPPass            string
+	IMAPFolder          string
+	IMAPSpamFolder      string
+	AgentEnabled        bool
+	AgentInterval       time.Duration
+	AgentMaxTurns       int
+	AgentRepairAttempts int
+	AgentSeeds          []string
+	PoolMinDailyTokens  int64
+	PoolMaxDailyTokens  int64
 
 	AutoAcquire     bool
 	AcquireInterval time.Duration
@@ -120,8 +134,22 @@ func Load() Config {
 		NRDMaxPerFeed:           int(envInt64("NRD_MAX_PER_FEED", 20)),
 		ScannerMaxItems:         int(envInt64("SCANNER_MAX_ITEMS", 20)),
 
-		CDPURL:         env("HUNTER_CDP_URL", "http://127.0.0.1:9222"),
-		BrowserTimeout: envDuration("HUNTER_BROWSER_TIMEOUT", 35*time.Second),
+		CDPURL:              env("HUNTER_CDP_URL", "http://127.0.0.1:9333"),
+		BrowserTimeout:      envDuration("HUNTER_BROWSER_TIMEOUT", 35*time.Second),
+		EmailDomain:         env("HUNTER_EMAIL_DOMAIN", ""),
+		IMAPHost:            env("HUNTER_IMAP_HOST", "imap.gmail.com"),
+		IMAPPort:            int(envInt64("HUNTER_IMAP_PORT", 993)),
+		IMAPUser:            env("HUNTER_IMAP_USER", ""),
+		IMAPPass:            env("HUNTER_IMAP_PASS", ""),
+		IMAPFolder:          env("HUNTER_IMAP_FOLDER", "INBOX"),
+		IMAPSpamFolder:      env("HUNTER_IMAP_SPAM_FOLDER", "[Gmail]/Spam"),
+		AgentEnabled:        envBool("HUNTER_AGENT_ENABLED", true),
+		AgentInterval:       envDuration("HUNTER_AGENT_INTERVAL", 10*time.Minute),
+		AgentMaxTurns:       int(envInt64("HUNTER_AGENT_MAX_TURNS", 40)),
+		AgentRepairAttempts: int(envInt64("HUNTER_AGENT_REPAIR_ATTEMPTS", 3)),
+		AgentSeeds:          envList("HUNTER_AGENT_SEEDS", "packet.ai"),
+		PoolMinDailyTokens:  envInt64("HUNTER_POOL_MIN_DAILY_TOKENS", 500_000_000),
+		PoolMaxDailyTokens:  envInt64("HUNTER_POOL_MAX_DAILY_TOKENS", 1_000_000_000),
 
 		AutoAcquire:     envBool("HUNTER_AUTO_ACQUIRE", true),
 		AcquireInterval: envDuration("HUNTER_ACQUIRE_INTERVAL", 30*time.Minute),

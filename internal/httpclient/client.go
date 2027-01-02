@@ -53,6 +53,14 @@ func (c *Client) Get(ctx context.Context, rawurl string, headers map[string]stri
 	return c.do(ctx, http.MethodGet, rawurl, headers, nil)
 }
 
+// Request sends an arbitrary HTTP method through the same curl/browser path.
+func (c *Client) Request(ctx context.Context, method, rawurl string, headers map[string]string, body []byte) (*Response, error) {
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	return c.do(ctx, method, rawurl, headers, body)
+}
+
 func (c *Client) PostJSON(ctx context.Context, rawurl string, headers map[string]string, body []byte) (*Response, error) {
 	h := map[string]string{"Content-Type": "application/json", "Accept": "application/json"}
 	for k, v := range headers {

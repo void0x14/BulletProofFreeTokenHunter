@@ -14,10 +14,13 @@ import (
 	"time"
 
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/acquire"
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/agent"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/ai"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/browser"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/config"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/httpclient"
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/llmpool"
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/mailbox"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/pipeline"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/push"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/scheduler"
@@ -46,7 +49,8 @@ func main() {
 		logger.Fatalf("store init: %v", err)
 	}
 	httpClient := httpclient.New(cfg.HTTPTimeout)
-	httpClient.Browser = browser.New(cfg.CDPURL, cfg.BrowserTimeout)
+	browserClient := browser.New(cfg.CDPURL, cfg.BrowserTimeout)
+	httpClient.Browser = browserClient
 
 	var aiClient *ai.Client
 	if cfg.AIBASEURL != "" && cfg.AIAPIKey != "" && cfg.AIModel != "" {
@@ -79,13 +83,24 @@ func main() {
 		EnablePush:   cfg.TelegramEnabled,
 		SystemDuoURL: cfg.SystemDuoURL,
 	}
+	llmPool := llmpool.New(st, httpClient, logger)
+	mailClient := mailbox.New(mailbox.Config{
+		Host: cfg.IMAPHost, Port: cfg.IMAPPort, User: cfg.IMAPUser, Pass: cfg.IMAPPass,
+		Folder: cfg.IMAPFolder, SpamFolder: cfg.IMAPSpamFolder, Domain: cfg.EmailDomain,
+	})
+	agentRunner := agent.New(agent.Config{
+		Enabled: cfg.AgentEnabled, MaxTurns: cfg.AgentMaxTurns, RepairAttempts: cfg.AgentRepairAttempts,
+		PoolMinDailyTokens: cfg.PoolMinDailyTokens, PoolMaxDailyTokens: cfg.PoolMaxDailyTokens,
+		Seeds: cfg.AgentSeeds,
+	}, st, httpClient, llmPool, browserClient, mailClient, logger)
 	sched := scheduler.New(cfg, st, httpClient, proc, prober, pushSvc, acq, logger)
+	sched.Agent = agentRunner
 
 	logger.Printf("hunter %s start data_dir=%s threshold_daily=%d threshold_total=%d telegram=%t ai=%t",
 		version, cfg.DataDir, cfg.MinDaily, cfg.MinTotal, cfg.TelegramEnabled, aiClient != nil)
 
 	if *once {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
 		results := sched.RunOnce(ctx)
 		out, _ := json.MarshalIndent(map[string]any{

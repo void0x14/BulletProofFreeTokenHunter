@@ -124,3 +124,89 @@ type Key struct {
 	VerifiedAt       *time.Time `json:"verified_at,omitempty"`
 	LastCheckedAt    *time.Time `json:"last_checked_at,omitempty"`
 }
+
+// Provider is a free-token/API-key provider the agent can learn and maintain.
+type Provider struct {
+	ID                string    `json:"id"`
+	Name              string    `json:"name,omitempty"`
+	Domains           []string  `json:"domains,omitempty"`
+	BaseURL           string    `json:"base_url,omitempty"`
+	SourceURL         string    `json:"source_url,omitempty"`
+	SourceItemID      string    `json:"source_item_id,omitempty"`
+	OfferText         string    `json:"offer_text,omitempty"`
+	FrictionTier      int       `json:"friction_tier,omitempty"`
+	Aggressiveness    string    `json:"aggressiveness,omitempty"` // unknown, key_limit, ip, hwid, hostile
+	Status            string    `json:"status"`                   // candidate, learning, active, broken, manual_required, hostile
+	Models            []string  `json:"models,omitempty"`
+	DailyTokensPerKey int64     `json:"daily_tokens_per_key,omitempty"`
+	CapacityDaily     int64     `json:"capacity_daily,omitempty"`
+	FlowID            string    `json:"flow_id,omitempty"`
+	LastError         string    `json:"last_error,omitempty"`
+	Notes             string    `json:"notes,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// Flow is a deterministic, learned signup/key-acquisition recipe.
+type Flow struct {
+	ID        string     `json:"id"`
+	Provider  string     `json:"provider"`
+	Version   int        `json:"version"`
+	Steps     []FlowStep `json:"steps"`
+	Verify    FlowVerify `json:"verify"`
+	LearnedBy string     `json:"learned_by,omitempty"`
+	LastError string     `json:"last_error,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+type FlowStep struct {
+	Op             string            `json:"op"` // navigate, wait, click, type, press_key, email_wait, http, eval, solve_pow, assert_text
+	URL            string            `json:"url,omitempty"`
+	Selector       string            `json:"selector,omitempty"`
+	Text           string            `json:"text,omitempty"`
+	Role           string            `json:"role,omitempty"`
+	BackendNodeID  int               `json:"backend_node_id,omitempty"`
+	X              float64           `json:"x,omitempty"`
+	Y              float64           `json:"y,omitempty"`
+	Value          string            `json:"value,omitempty"`
+	Clear          bool              `json:"clear,omitempty"`
+	Key            string            `json:"key,omitempty"`
+	Method         string            `json:"method,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Body           string            `json:"body,omitempty"`
+	SaveAs         string            `json:"save_as,omitempty"`
+	JSONPath       string            `json:"json_path,omitempty"`
+	ExpectStatus   int               `json:"expect_status,omitempty"`
+	ExpectContains string            `json:"expect_contains,omitempty"`
+	Match          string            `json:"match,omitempty"`
+	TimeoutSec     int               `json:"timeout_sec,omitempty"`
+	WaitMS         int               `json:"wait_ms,omitempty"`
+	Challenge      string            `json:"challenge,omitempty"`
+	Difficulty     int               `json:"difficulty,omitempty"`
+	PostPow        bool              `json:"post_pow,omitempty"`
+	Expr           string            `json:"expr,omitempty"`
+	InPage         bool              `json:"in_page,omitempty"`
+	Optional       bool              `json:"optional,omitempty"`
+}
+
+type FlowVerify struct {
+	BaseURL string   `json:"base_url,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Models  []string `json:"models,omitempty"`
+	KeyVar  string   `json:"key_var,omitempty"`
+	Prompt  string   `json:"prompt,omitempty"`
+}
+
+// Account is one generated email-only account belonging to a provider.
+type Account struct {
+	ID        string    `json:"id"`
+	Provider  string    `json:"provider"`
+	Email     string    `json:"email"`
+	Password  string    `json:"password,omitempty"`
+	Status    string    `json:"status"` // active, error, manual
+	KeyID     string    `json:"key_id,omitempty"`
+	LastError string    `json:"last_error,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}

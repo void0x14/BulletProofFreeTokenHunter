@@ -753,7 +753,7 @@ func (s *session) waitSettled(ctx context.Context, start time.Time) (targetInfo,
 		_, status, mime, loaded := s.state()
 		_ = status
 		_ = mime
-		active := challengeTitleRe.MatchString(title) || challengeURLRe.MatchString(url) || widget != nil
+		active := challengeTitleRe.MatchString(title) || challengeURLRe.MatchString(url)
 		if active {
 			activeSeen = true
 			if time.Since(lastDOM) >= domEvery {
@@ -792,18 +792,12 @@ func (s *session) waitSettled(ctx context.Context, start time.Time) (targetInfo,
 			if err == nil {
 				ts = ts2
 			}
-			root2, ftErr2 := s.frameTree(ctx)
-			widget2 := (*widgetFrame)(nil)
-			if ftErr2 == nil {
-				widget2 = findWidgetFrame(root2)
-			}
-			if widget2 == nil && !challengeTitleRe.MatchString(ts.Title) && !challengeURLRe.MatchString(ts.URL) {
+			if !challengeTitleRe.MatchString(ts.Title) && !challengeURLRe.MatchString(ts.URL) {
 				return ts, false, nil
 			}
-			activeSeen = true
 		}
 		if elapsed >= s.client.Timeout {
-			if activeSeen || widget != nil {
+			if activeSeen {
 				return ts, true, fmt.Errorf("challenge not solved within %s", s.client.Timeout)
 			}
 			return ts, false, fmt.Errorf("browser page did not settle within %s", s.client.Timeout)

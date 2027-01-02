@@ -29,7 +29,7 @@ Telegram push için `.env` içinde `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` do
 Kurulum gerekmez; HTTP katmanı sistemdeki `curl` ikilisini kullanır, `curl` yoksa
 `net/http`'ye düşer. GET isteği 403/503 veya 200 dönen Cloudflare interstitial
 HTML'i (`cf_chl_opt` / `challenge-platform`) ile karşılaşırsa `HUNTER_CDP_URL`
-(varsayılan `http://127.0.0.1:9222`) üzerindeki gerçek VoidChrome/Chrome'a bağlanır:
+(varsayılan `http://127.0.0.1:9333`, `google-chrome --agent` izole profili) üzerindeki gerçek VoidChrome/Chrome'a bağlanır:
 yalnız kendi açtığı hedef sekmeyi kullanır, sayfaya JS enjekte etmez, çerçeve ağacı
 ve DOM iframe geometrisiyle (OOPIF Turnstile dahil) widget'ı bulup gerçek fare
 tıklamasını 700ms'de bir tekrarlar, yerel `TamOtonomCaptchaSolver` ile birlikte
@@ -53,6 +53,10 @@ data/
   outbox/<item-id>.txt         # Telegram kuyruğu (gönderilince silinir)
   state/job-<name>.txt         # iş başına key=value durum dosyası
   keys/<provider>-<hash>.txt   # teslim edilen gerçek API anahtarı kaydı
+  providers/<host>.txt         # sağlayıcı durumu, sürtünme kademesi, model/kapasite
+  flows/<provider>.txt         # deterministik öğrenilmiş hesap/anahtar akışı
+  accounts/<id>.txt            # e-posta ile açılan hesaplar (varsa)
+  trajectories/<run>.txt       # ajan LLM konuşma/araç izleri
 ```
 
 - `id = sha256(source + "\0" + externalID)[:12 hex]`
@@ -122,6 +126,53 @@ kalmaz, gerçek anahtarı teslim eder:
 3. Teslim edilen anahtar `GET /api/keys`, dashboard ve (etkinse) Telegram push ile
    base URL, model, ortam değişkeni ve `curl` örneğiyle birlikte verilir.
 
+## Otonom Ajan Katmanı (`agent`, `llmpool`, `mailbox`)
+
+Sistem yalnız ilan toplamakla kalmaz: mevcut doğrulanmış anahtarları bir **LLM havuzu**
+olarak kullanıp yeni sağlayıcılarda hesap/anahtar akışını kendisi öğrenir, öğrendiği
+akışı deterministik adımlara kaydeder ve sonraki anahtarları LLM'siz yeniden üretir.
+
+- **LLM havuzu (`internal/llmpool`)**: Depodaki aktif + doğrulanmış anahtarlarla
+  OpenAI-uyumlu `chat/completions` + tool calling yapar. DeepSeek yetenekli anahtarlar
+  önce gelir; 429/5xx/timeout'ta model varyantı ve anahtar döndürür, 401/403'te anahtarı
+  soğutmaya alır.
+- **Tarayıcı (`internal/browser`)**: `HUNTER_CDP_URL` (varsayılan `http://127.0.0.1:9333`)
+  üzerindeki `--agent` profiline bağlanır; kullanıcının 9222'deki oturumuna dokunmaz.
+  Ajan kendi sekmesini açar, AX ağacı + DOM geometrisiyle snapshot/click/type/press/
+  wait/get_value yapar. `browser_eval` ve `browser_fetch` normal uygulama sayfalarında
+  profil çerezleriyle sayfa içi JS/fetch çalıştırır; Cloudflare challenge sayfasında JS
+  enjekte edilmez, Turnstile için gerçek fare tıklaması (`solve_turnstile`) kullanılır.
+  Profil GitHub/Google gibi oturumları taşıyabildiği için OAuth kaydı (ör. GitHub) tek
+  tıkla tamamlanabilir. İzole ajan tarayıcısını başlatmak için `google-chrome --agent`
+  (masaüstü kısayolu `VoidChrome Agent (:14)` veya `voidchrome-agent-show`) kullanılır.
+- **Posta kutusu (`internal/mailbox`)**: `HUNTER_EMAIL_DOMAIN` catch-all adresleri
+  IMAP (`HUNTER_IMAP_*`, INBOX + spam) üzerinden okunur; doğrulama bağlantısı/kodu
+  çıkarılır. `gmail_alias_create` yalnız site `gmail.com` kabul ediyorsa, `matamail_create`
+  ise `matamail.com` üzerinden geçici `@haomail.us` kutusu için kullanılır.
+- **Çinli sağlayıcı whitelist'i**: New API/One API tabanlı Çinli siteler çoğu zaman
+  yalnız Çinli posta sağlayıcılarının alan adlarını kabul eder (`qq.com`, `163.com`,
+  `126.com`, `foxmail.com` ...). `operationsex.ninja` reddedildiğinde Gmail'e geçmek
+  yanlış olur; ajan önce GitHub/Google/QQ OAuth gibi bir kayıt yolu dener, yoksa kabul
+  edilen Çinli posta alan adını kullanır.
+- **Deterministik akış (`save_flow` / `ExecuteFlow`)**: LLM öğrendiği adımları
+  `flows/<provider>.txt` dosyasına yazar. Desteklenen op'lar: `navigate`, `wait`,
+  `click` (`optional: true` ile yoksa atla), `type`, `press_key`, `email_wait`,
+  `gmail_alias_create`, `matamail_create`, `solve_turnstile`, `read_value`,
+  `http` (`in_page: true` profil çerezleriyle sayfa içi fetch; `post_pow: true`
+  taze `X-Pow-Token`/`X-Pow-Nonce`; URL'de `{turnstile}` anlık token),
+  `eval` (`expr`, `save_as`, `json_path`), `solve_pow`, `assert_text`, `get_value`.
+  Değişkenler: `{{email}}`, `{{password}}`, `{{run_id}}`, `{{username}}`.
+- **Canlı doğrulama ve onarım**: `report_done` anahtarı gerçek bir
+  `chat/completions` isteğiyle doğrulamadan kaydetmez. `Runner.Run` öğrenilen akışı
+  bir kez deterministik çalıştırarak doğrular; akış kırılırsa hatayı + akış JSON'unu
+  LLM'e geri vererek `repairFlow` ile onarır (en fazla `HUNTER_AGENT_REPAIR_ATTEMPTS`).
+  Onarılamazsa sağlayıcı `broken` / `manual_required` / `hostile` işaretlenir.
+- **Kapasite havuzu**: Toplam günlük kapasite `HUNTER_POOL_MIN_DAILY_TOKENS` (500M)
+  altındaysa ve sağlayıcı `daily_tokens_per_key` bildiriyorsa akış çalıştırılıp havuz
+  büyütülür; `HUNTER_POOL_MAX_DAILY_TOKENS` (1B) aşılmaz. Tek anahtar hedefi karşılıyorsa
+  yeni anahtar açılmaz. IP/HWID/cihaz bağlılığı tespit edilirse sağlayıcı
+  `aggressiveness=ip|hwid|hostile` olarak işaretlenir.
+
 ## Ağ Geçidi Doğrulama
 
 Metinde bulunan `/v1`, `/api/v1`, `/v1beta`, `chat/completions`, `models` gibi API
@@ -149,6 +200,8 @@ tekrar denenir.
 | GET | `/api/items/{id}` | Tek sinyal |
 | GET | `/api/gateways` | Filtre: `status, free=1`; açık ağ geçitleri önce |
 | GET | `/api/keys` | Teslim edilen çalışan anahtarlar (+ `ready`: env, openai, anthropic, curl); `status=`, `all=1`, `format=env` |
+| GET | `/api/providers` | Sağlayıcı durumları, sürtünme kademeleri, kapasite ve öğrenilmiş akış özetleri |
+| GET | `/api/flows` | Deterministik hesap/anahtar akışları |
 | GET | `/api/stats` | Sayımlar + `state/job-*.txt` özeti |
 | GET | `/api/states` | İş durum dosyaları |
 | GET | `/rss.xml` | Son 80 sinyal (API anahtarları RSS'e sızmaz) |
@@ -168,7 +221,10 @@ Tüm ayarlar ortam değişkeni veya `.env` ile verilir; tam liste `.env.example`
 - `HUNTER_DATA_DIR` (varsayılan `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
-- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9333`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
+- `HUNTER_AGENT_ENABLED` (true), `HUNTER_AGENT_SEEDS` (`packet.ai`), `HUNTER_AGENT_INTERVAL` (10m), `HUNTER_AGENT_MAX_TURNS` (50), `HUNTER_AGENT_REPAIR_ATTEMPTS` (3)
+- `HUNTER_EMAIL_DOMAIN`, `HUNTER_IMAP_HOST/PORT/USER/PASS/FOLDER/SPAM_FOLDER`
+- `HUNTER_POOL_MIN_DAILY_TOKENS` (500000000), `HUNTER_POOL_MAX_DAILY_TOKENS` (1000000000)
 - `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (rate limit için önerilir), `BYPASSED_API_KEY`

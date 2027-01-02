@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/acquire"
+	"github.com/void0x14/BulletProofFreeTokenHunter/internal/agent"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/collector"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/config"
 	"github.com/void0x14/BulletProofFreeTokenHunter/internal/httpclient"
@@ -41,6 +42,7 @@ type Scheduler struct {
 	Prober *verify.Prober
 	Push   *push.Service
 	Acq    *acquire.Acquirer
+	Agent  *agent.Runner
 	Log    *log.Logger
 	Jobs   map[string]*Job
 	order  []string
@@ -163,6 +165,14 @@ func (s *Scheduler) register() {
 	if cfg.AutoAcquire && s.Acq != nil {
 		s.add("acquire", cfg.AcquireInterval, func(ctx context.Context) (int, error) {
 			return s.Acq.Run(ctx)
+		})
+	}
+	if cfg.AgentEnabled {
+		s.add("agent", cfg.AgentInterval, func(ctx context.Context) (int, error) {
+			if s.Agent == nil {
+				return 0, nil
+			}
+			return s.Agent.Run(ctx)
 		})
 	}
 	s.add("push", cfg.PushInterval, func(ctx context.Context) (int, error) {

@@ -30,7 +30,7 @@ Nothing else to install; the HTTP layer uses the system `curl` binary (to get pa
 Linux.do's 403 for Go/Node clients) and falls back to `net/http` when curl is missing.
 When a GET returns 403/503 or a 200 Cloudflare interstitial HTML
 (`cf_chl_opt` / `challenge-platform`), it connects to the real VoidChrome/Chrome at
-`HUNTER_CDP_URL` (default `http://127.0.0.1:9222`): it uses only a target tab it
+`HUNTER_CDP_URL` (default `http://127.0.0.1:9333`, the isolated `google-chrome --agent` profile): it uses only a target tab it
 opens itself, injects no page JS, finds the provider widget via frame tree and DOM
 iframe geometry (including OOPIF Turnstile), repeats a real mouse click every 700ms,
 clears the challenge together with the native `TamOtonomCaptchaSolver`, and closes
@@ -53,6 +53,10 @@ data/
   outbox/<item-id>.txt         # Telegram queue (deleted after send)
   state/job-<name>.txt         # key=value state file per job
   keys/<provider>-<hash>.txt   # delivered real API key record
+  providers/<host>.txt         # provider status, friction tier, models/capacity
+  flows/<provider>.txt         # deterministic learned account/key flow
+  accounts/<id>.txt            # email-created accounts (when used)
+  trajectories/<run>.txt       # agent LLM/tool trajectories
 ```
 
 - `id = sha256(source + "\0" + externalID)[:12 hex]`
@@ -125,6 +129,53 @@ listing offers; it delivers a real key:
 3. Delivered keys are exposed via `GET /api/keys`, the dashboard, and (when enabled)
    Telegram push with base URL, model, env variable, and a `curl` example.
 
+## Autonomous Agent Layer (`agent`, `llmpool`, `mailbox`)
+
+The hunter does more than collect listings: it uses existing verified keys as an **LLM
+pool** to research a new provider, learns the account/key path, stores it as
+deterministic steps, and then reproduces keys without an LLM.
+
+- **LLM pool (`internal/llmpool`)**: OpenAI-compatible `chat/completions` + tool calling
+  over active verified keys in the store. DeepSeek-capable keys are preferred; on
+  429/5xx/timeout it rotates model variants and keys, on 401/403 it cools a key down.
+- **Browser (`internal/browser`)**: connects to the `--agent` profile at
+  `HUNTER_CDP_URL` (default `http://127.0.0.1:9333`) and never touches the user's 9222
+  session. The agent opens its own tab and uses AX-tree + DOM geometry for
+  snapshot/click/type/press/wait/get_value. On normal app pages `browser_eval` and
+  `browser_fetch` run JS/fetch inside the page with profile cookies; on Cloudflare
+  challenge pages no JS is injected and Turnstile gets a real mouse click
+  (`solve_turnstile`). Because the profile can carry GitHub/Google sessions, OAuth signup
+  (e.g. GitHub) can be completed in one click. Start the isolated agent browser with
+  `google-chrome --agent` (desktop shortcut `VoidChrome Agent (:14)` or
+  `voidchrome-agent-show`).
+- **Mailbox (`internal/mailbox`)**: catch-all `HUNTER_EMAIL_DOMAIN` aliases are read
+  through IMAP (`HUNTER_IMAP_*`, INBOX + spam) and verification links/codes are parsed.
+  `gmail_alias_create` is only for sites that accept `gmail.com`; `matamail_create`
+  creates a temporary `@haomail.us` mailbox through `matamail.com`.
+- **Chinese provider whitelists**: New API/One API sites in China commonly whitelist only
+  Chinese mailbox domains (`qq.com`, `163.com`, `126.com`, `foxmail.com`, ...). When
+  `operationsex.ninja` is rejected, switching to Gmail is wrong; the agent first tries an
+  available OAuth signup (GitHub/Google/QQ) and otherwise uses an accepted Chinese
+  mailbox domain.
+- **Deterministic flow (`save_flow` / `ExecuteFlow`)**: the LLM writes the learned steps to
+  `flows/<provider>.txt`. Supported ops: `navigate`, `wait`, `click` (`optional: true`
+  ignores a missing element), `type`, `press_key`, `email_wait`, `gmail_alias_create`,
+  `matamail_create`, `solve_turnstile`, `read_value`, `http` (`in_page: true` runs fetch
+  in the page with profile cookies; `post_pow: true` adds fresh
+  `X-Pow-Token`/`X-Pow-Nonce`; `{turnstile}` in the URL is replaced with the live token),
+  `eval` (`expr`, `save_as`, `json_path`), `solve_pow`, `assert_text`, `get_value`.
+  Variables: `{{email}}`, `{{password}}`, `{{run_id}}`, `{{username}}`.
+- **Live verification and repair**: `report_done` never saves a key without verifying it
+  with a real `chat/completions` request. `Runner.Run` validates the learned flow once by
+  executing it deterministically; if it breaks, the error and flow JSON are fed back to
+  the LLM in `repairFlow` (up to `HUNTER_AGENT_REPAIR_ATTEMPTS`). If repair fails the
+  provider is marked `broken` / `manual_required` / `hostile`.
+- **Capacity pool**: while total daily capacity is below `HUNTER_POOL_MIN_DAILY_TOKENS`
+  (500M) and a provider reports `daily_tokens_per_key`, the flow is executed to grow the
+  pool, capped at `HUNTER_POOL_MAX_DAILY_TOKENS` (1B). If one key already covers the
+  target no extra keys are opened. IP/HWID/device binding marks the provider
+  `aggressiveness=ip|hwid|hostile`.
+
 ## Gateway Verification
 
 API bases found in text (`/v1`, `/api/v1`, `/v1beta`, `chat/completions`, `models`) and
@@ -150,6 +201,8 @@ Each gateway is re-checked after `verify_interval`; transient failures retry in 
 | GET | `/api/items/{id}` | Single signal |
 | GET | `/api/gateways` | Filters: `status, free=1`; working gateways first |
 | GET | `/api/keys` | Delivered working keys (+ `ready`: env, openai, anthropic, curl); `status=`, `all=1`, `format=env` |
+| GET | `/api/providers` | Provider statuses, friction tiers, capacity and learned flow summaries |
+| GET | `/api/flows` | Deterministic account/key flows |
 | GET | `/api/stats` | Counters + `state/job-*.txt` summary |
 | GET | `/api/states` | Job state files |
 | GET | `/rss.xml` | Latest 80 signals (API keys never leak into RSS) |
@@ -169,7 +222,10 @@ Every setting comes from environment variables or `.env`; the full list is in
 - `HUNTER_DATA_DIR` (default `./data`), `HUNTER_LISTEN` (`127.0.0.1:8788`)
 - `HUNTER_MIN_DAILY_TOKENS` (500000000), `HUNTER_MIN_TOTAL_TOKENS` (1000000000)
 - `HUNTER_MAX_PROBES_PER_RUN` (15), `HUNTER_VERIFY_INTERVAL` (6h), `HUNTER_VERIFY_TICK` (30s)
-- `HUNTER_CDP_URL` (`http://127.0.0.1:9222`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
+- `HUNTER_CDP_URL` (`http://127.0.0.1:9333`), `HUNTER_BROWSER_TIMEOUT` (35s), `HUNTER_HTTP_TIMEOUT` (30s)
+- `HUNTER_AGENT_ENABLED` (true), `HUNTER_AGENT_SEEDS` (`packet.ai`), `HUNTER_AGENT_INTERVAL` (10m), `HUNTER_AGENT_MAX_TURNS` (50), `HUNTER_AGENT_REPAIR_ATTEMPTS` (3)
+- `HUNTER_EMAIL_DOMAIN`, `HUNTER_IMAP_HOST/PORT/USER/PASS/FOLDER/SPAM_FOLDER`
+- `HUNTER_POOL_MIN_DAILY_TOKENS` (500000000), `HUNTER_POOL_MAX_DAILY_TOKENS` (1000000000)
 - `HUNTER_AUTO_ACQUIRE` (true), `HUNTER_ACQUIRE_INTERVAL` (30m), `HUNTER_SYSTEMDUO_URL` (`https://app.vllm-sr.ai`)
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_MIN_SCORE` (65)
 - `GITHUB_TOKEN` (recommended for rate limits), `BYPASSED_API_KEY`

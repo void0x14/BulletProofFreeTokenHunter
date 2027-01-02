@@ -21,12 +21,16 @@ import (
 // only touch their own record file and last-writer-wins per file; one broken
 // or overwritten file can never corrupt another record.
 type Store struct {
-	Root        string
-	ItemsDir    string
-	GatewaysDir string
-	OutboxDir   string
-	StateDir    string
-	KeysDir     string
+	Root            string
+	ItemsDir        string
+	GatewaysDir     string
+	OutboxDir       string
+	StateDir        string
+	KeysDir         string
+	ProvidersDir    string
+	FlowsDir        string
+	AccountsDir     string
+	TrajectoriesDir string
 }
 
 var tempSeq atomic.Uint64
@@ -36,14 +40,18 @@ func New(root string) (*Store, error) {
 		root = "./data"
 	}
 	s := &Store{
-		Root:        root,
-		ItemsDir:    filepath.Join(root, "items"),
-		GatewaysDir: filepath.Join(root, "gateways"),
-		OutboxDir:   filepath.Join(root, "outbox"),
-		StateDir:    filepath.Join(root, "state"),
-		KeysDir:     filepath.Join(root, "keys"),
+		Root:            root,
+		ItemsDir:        filepath.Join(root, "items"),
+		GatewaysDir:     filepath.Join(root, "gateways"),
+		OutboxDir:       filepath.Join(root, "outbox"),
+		StateDir:        filepath.Join(root, "state"),
+		KeysDir:         filepath.Join(root, "keys"),
+		ProvidersDir:    filepath.Join(root, "providers"),
+		FlowsDir:        filepath.Join(root, "flows"),
+		AccountsDir:     filepath.Join(root, "accounts"),
+		TrajectoriesDir: filepath.Join(root, "trajectories"),
 	}
-	for _, d := range []string{s.Root, s.ItemsDir, s.GatewaysDir, s.OutboxDir, s.StateDir, s.KeysDir} {
+	for _, d := range []string{s.Root, s.ItemsDir, s.GatewaysDir, s.OutboxDir, s.StateDir, s.KeysDir, s.ProvidersDir, s.FlowsDir, s.AccountsDir, s.TrajectoriesDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
 		}
@@ -450,4 +458,167 @@ func (s *Store) FindActiveKey(provider string) (*model.Key, bool) {
 		}
 	}
 	return nil, false
+}
+
+func (s *Store) providerPath(id string) string {
+	return filepath.Join(s.ProvidersDir, Sanitize(id)+".txt")
+}
+
+func (s *Store) SaveProvider(p *model.Provider) error {
+	if p.ID == "" {
+		p.ID = Sanitize(strings.ToLower(p.Name))
+	}
+	now := time.Now().UTC()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	return writeJSON(s.providerPath(p.ID), p)
+}
+
+func (s *Store) GetProvider(id string) (*model.Provider, bool) {
+	b, err := os.ReadFile(s.providerPath(id))
+	if err != nil {
+		return nil, false
+	}
+	var p model.Provider
+	if json.Unmarshal(b, &p) != nil {
+		return nil, false
+	}
+	if p.ID == "" {
+		p.ID = id
+	}
+	return &p, true
+}
+
+func (s *Store) ListProviders() []*model.Provider {
+	var out []*model.Provider
+	entries, err := os.ReadDir(s.ProvidersDir)
+	if err != nil {
+		return out
+	}
+	for _, d := range entries {
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".txt") || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.ProvidersDir, d.Name()))
+		if err != nil {
+			continue
+		}
+		var p model.Provider
+		if json.Unmarshal(b, &p) != nil {
+			continue
+		}
+		if p.ID == "" {
+			p.ID = strings.TrimSuffix(d.Name(), ".txt")
+		}
+		out = append(out, &p)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *Store) flowPath(id string) string {
+	return filepath.Join(s.FlowsDir, Sanitize(id)+".txt")
+}
+
+func (s *Store) SaveFlow(f *model.Flow) error {
+	if f.ID == "" {
+		f.ID = Sanitize(strings.ToLower(f.Provider))
+	}
+	now := time.Now().UTC()
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = now
+	}
+	f.UpdatedAt = now
+	return writeJSON(s.flowPath(f.ID), f)
+}
+
+func (s *Store) GetFlow(id string) (*model.Flow, bool) {
+	b, err := os.ReadFile(s.flowPath(id))
+	if err != nil {
+		return nil, false
+	}
+	var f model.Flow
+	if json.Unmarshal(b, &f) != nil {
+		return nil, false
+	}
+	if f.ID == "" {
+		f.ID = id
+	}
+	return &f, true
+}
+
+func (s *Store) ListFlows() []*model.Flow {
+	var out []*model.Flow
+	entries, err := os.ReadDir(s.FlowsDir)
+	if err != nil {
+		return out
+	}
+	for _, d := range entries {
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".txt") || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.FlowsDir, d.Name()))
+		if err != nil {
+			continue
+		}
+		var f model.Flow
+		if json.Unmarshal(b, &f) != nil {
+			continue
+		}
+		if f.ID == "" {
+			f.ID = strings.TrimSuffix(d.Name(), ".txt")
+		}
+		out = append(out, &f)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (s *Store) accountPath(id string) string {
+	return filepath.Join(s.AccountsDir, Sanitize(id)+".txt")
+}
+
+func (s *Store) SaveAccount(a *model.Account) error {
+	if a.ID == "" {
+		a.ID = Sanitize(a.Provider + "-" + a.Email)
+	}
+	now := time.Now().UTC()
+	if a.CreatedAt.IsZero() {
+		a.CreatedAt = now
+	}
+	a.UpdatedAt = now
+	return writeJSON(s.accountPath(a.ID), a)
+}
+
+func (s *Store) ListAccounts() []*model.Account {
+	var out []*model.Account
+	entries, err := os.ReadDir(s.AccountsDir)
+	if err != nil {
+		return out
+	}
+	for _, d := range entries {
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".txt") || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.AccountsDir, d.Name()))
+		if err != nil {
+			continue
+		}
+		var a model.Account
+		if json.Unmarshal(b, &a) != nil {
+			continue
+		}
+		if a.ID == "" {
+			a.ID = strings.TrimSuffix(d.Name(), ".txt")
+		}
+		out = append(out, &a)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (s *Store) SaveTrajectory(id string, data []byte) error {
+	return writeAtomic(filepath.Join(s.TrajectoriesDir, Sanitize(id)+".txt"), data)
 }

@@ -40,6 +40,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/items/{id}", s.handleItem)
 	mux.HandleFunc("GET /api/gateways", s.handleGateways)
 	mux.HandleFunc("GET /api/keys", s.handleKeys)
+	mux.HandleFunc("GET /api/providers", s.handleProviders)
+	mux.HandleFunc("GET /api/flows", s.handleFlows)
 	mux.HandleFunc("GET /api/stats", s.handleStats)
 	mux.HandleFunc("GET /rss.xml", s.handleRSS)
 	mux.HandleFunc("GET /api/states", s.handleStates)
@@ -323,6 +325,22 @@ func keyReady(k *model.Key) map[string]any {
 	return ready
 }
 
+func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
+	providers := s.Store.ListProviders()
+	flows := s.Store.ListFlows()
+	flowMap := map[string]*model.Flow{}
+	for _, f := range flows {
+		flowMap[f.ID] = f
+	}
+	writeJSON(w, 200, map[string]any{
+		"total": len(providers), "providers": providers, "flows": flowMap,
+	})
+}
+
+func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
+	flows := s.Store.ListFlows()
+	writeJSON(w, 200, map[string]any{"total": len(flows), "flows": flows})
+}
 func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	status := strings.ToLower(strings.TrimSpace(q.Get("status")))
