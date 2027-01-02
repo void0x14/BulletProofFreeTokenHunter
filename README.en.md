@@ -168,8 +168,10 @@ deterministic steps, and then reproduces keys without an LLM.
 - **Live verification and repair**: `report_done` never saves a key without verifying it
   with a real `chat/completions` request. `Runner.Run` validates the learned flow once by
   executing it deterministically; if it breaks, the error and flow JSON are fed back to
-  the LLM in `repairFlow` (up to `HUNTER_AGENT_REPAIR_ATTEMPTS`). If repair fails the
-  provider is marked `broken` / `manual_required` / `hostile`.
+  the LLM in `repairFlow` (up to `HUNTER_AGENT_REPAIR_ATTEMPTS`). If the LLM pool gets
+  401/403 for a key it marks that key `invalid`; the next agent turn re-runs the flow for
+  a provider without an active key and repairs it if needed. If repair fails the provider
+  is marked `broken` / `manual_required` / `hostile`.
 - **Capacity pool**: while total daily capacity is below `HUNTER_POOL_MIN_DAILY_TOKENS`
   (500M) and a provider reports `daily_tokens_per_key`, the flow is executed to grow the
   pool, capped at `HUNTER_POOL_MAX_DAILY_TOKENS` (1B). If one key already covers the

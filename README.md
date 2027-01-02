@@ -166,7 +166,9 @@ akışı deterministik adımlara kaydeder ve sonraki anahtarları LLM'siz yenide
   `chat/completions` isteğiyle doğrulamadan kaydetmez. `Runner.Run` öğrenilen akışı
   bir kez deterministik çalıştırarak doğrular; akış kırılırsa hatayı + akış JSON'unu
   LLM'e geri vererek `repairFlow` ile onarır (en fazla `HUNTER_AGENT_REPAIR_ATTEMPTS`).
-  Onarılamazsa sağlayıcı `broken` / `manual_required` / `hostile` işaretlenir.
+  LLM havuzu bir anahtar için 401/403 alırsa anahtarı `invalid` işaretler; bir sonraki
+  ajan turu aktif anahtarı olmayan sağlayıcı için akışı yeniden çalıştırır ve gerekirse
+  onarır. Onarılamazsa sağlayıcı `broken` / `manual_required` / `hostile` işaretlenir.
 - **Kapasite havuzu**: Toplam günlük kapasite `HUNTER_POOL_MIN_DAILY_TOKENS` (500M)
   altındaysa ve sağlayıcı `daily_tokens_per_key` bildiriyorsa akış çalıştırılıp havuz
   büyütülür; `HUNTER_POOL_MAX_DAILY_TOKENS` (1B) aşılmaz. Tek anahtar hedefi karşılıyorsa
