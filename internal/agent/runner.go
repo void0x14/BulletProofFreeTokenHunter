@@ -139,7 +139,35 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		_ = flow
+		if !r.hasActiveKey(p.ID) {
+			r.logf("agent reacquiring provider=%s reason=no_active_key", p.ID)
+			key, ferr := r.ExecuteFlow(ctx, flow, p)
+			if ferr != nil {
+				r.logf("agent reacquire failed provider=%s err=%v", p.ID, ferr)
+				for attempt := 0; attempt < r.Cfg.RepairAttempts; attempt++ {
+					repaired, rerr := r.repairFlow(ctx, p, flow, ferr)
+					if rerr != nil || repaired == nil {
+						break
+					}
+					flow = repaired
+					key, ferr = r.ExecuteFlow(ctx, flow, p)
+					if ferr == nil {
+						break
+					}
+				}
+			}
+			if key != nil {
+				created++
+				r.logf("agent reacquired provider=%s key=%s model=%s", p.ID, key.ID, key.Model)
+			} else if ferr != nil {
+				p.Status = "broken"
+				p.LastError = clip(ferr.Error(), 500)
+				_ = r.Store.SaveProvider(p)
+				if firstErr == nil {
+					firstErr = ferr
+				}
+			}
+		}
 	}
 
 	n, perr := r.ensurePool(ctx)
@@ -460,6 +488,15 @@ func (r *Runner) keyCapacity(k *model.Key, providers map[string]*model.Provider)
 		}
 	}
 	return 0
+}
+
+func (r *Runner) hasActiveKey(providerID string) bool {
+	for _, k := range r.Store.ListKeys() {
+		if k.Provider == providerID && k.Status == "active" && k.Verified && strings.TrimSpace(k.Key) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) ensurePool(ctx context.Context) (int, error) {

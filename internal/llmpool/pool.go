@@ -189,6 +189,10 @@ func (p *Pool) Chat(ctx context.Context, messages []Message, tools []Tool) (*Res
 				}
 				if resp.Status == 401 || resp.Status == 403 {
 					lastErr = fmt.Sprintf("llm key %s rejected http %d", k.ID, resp.Status)
+					k.Status = "invalid"
+					k.Verified = false
+					k.LastError = lastErr
+					_ = p.Store.SaveKey(k)
 					p.coolDown(k.ID, time.Hour)
 					keyDead = true
 					break
