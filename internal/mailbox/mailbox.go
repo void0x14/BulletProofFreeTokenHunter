@@ -322,7 +322,6 @@ func (c *Client) WaitFor(ctx context.Context, to string, timeout time.Duration) 
 
 var (
 	linkRe  = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	codeRe  = regexp.MustCompile(`\b(?:[A-Z0-9]{4,12}|\d{4,8})\b`)
 	tagRe   = regexp.MustCompile(`(?s)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<[^>]+>`)
 	spaceRe = regexp.MustCompile(`\s+`)
 )
@@ -353,18 +352,37 @@ func ParseMessage(uid uint32, raw []byte) Message {
 			m.Links = append(m.Links, l)
 		}
 	}
-	seenCodes := map[string]bool{}
-	for _, code := range codeRe.FindAllString(body, -1) {
-		if len(code) < 4 || seenCodes[code] {
-			continue
+	m.Codes = extractCodes(body)
+	return m
+}
+
+var (
+	codeHintRe = regexp.MustCompile(`(?i)(?:verification code|verify code|code is|login code|security code|验证码|驗證碼|校驗碼|校验码|动态码|動態碼|动态密码)[^\n]{0,48}?([A-Za-z0-9]{4,12})`)
+	codeRe     = regexp.MustCompile(`\b(?:[A-Z0-9]{4,12}|\d{4,8})\b`)
+)
+
+func extractCodes(body string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(code string) {
+		code = strings.TrimSpace(code)
+		if len(code) < 4 || seen[code] || len(out) >= 20 {
+			return
 		}
-		seenCodes[code] = true
-		m.Codes = append(m.Codes, code)
-		if len(m.Codes) >= 20 {
-			break
+		seen[code] = true
+		out = append(out, code)
+	}
+	for _, m := range codeHintRe.FindAllStringSubmatch(body, -1) {
+		if len(m) > 1 && strings.ContainsAny(m[1], "0123456789") {
+			add(m[1])
 		}
 	}
-	return m
+	for _, code := range codeRe.FindAllString(body, -1) {
+		if strings.ContainsAny(code, "0123456789") {
+			add(code)
+		}
+	}
+	return out
 }
 
 func decodeHeader(s string) string {

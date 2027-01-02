@@ -710,7 +710,7 @@ func (ts *toolSession) reportDone(ctx context.Context, args map[string]any) (str
 	if ts.alias != "" && ts.usedEmail {
 		acct := &model.Account{
 			ID:       store.Sanitize(ts.p.ID + "-" + ts.alias),
-			Provider: ts.p.ID, Email: ts.alias, Password: ts.password,
+			Provider: ts.p.ID, Username: ts.vars["username"], Email: ts.alias, Password: ts.password,
 			Status: "active", KeyID: k.ID,
 		}
 		_ = ts.r.Store.SaveAccount(acct)

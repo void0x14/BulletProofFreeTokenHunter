@@ -202,6 +202,7 @@ type FlowVerify struct {
 type Account struct {
 	ID        string    `json:"id"`
 	Provider  string    `json:"provider"`
+	Username  string    `json:"username,omitempty"`
 	Email     string    `json:"email"`
 	Password  string    `json:"password,omitempty"`
 	Status    string    `json:"status"` // active, error, manual
